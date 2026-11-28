@@ -1174,11 +1174,19 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
   it.each([
     ["an old approval without any copy fingerprint", { destination_snapshot: { version: 1, kind: "legacy_unresolved" } }],
     ["a malformed fingerprint", { copy_snapshot: { version: 1, algorithm: "sha256", hash: 42 } }],
+    ["a version 1 fingerprint (made before Approval Guard v2, even with a valid-looking hash)", { copy_snapshot: { version: 1, algorithm: "sha256", hash: "a".repeat(64) } }],
+    ["a version 2 label with the old algorithm", { copy_snapshot: { version: 2, algorithm: "sha256", hash: "a".repeat(64) } }],
     ["a null context", null],
-  ])("%s is refused (fail closed, resubmit needed)", async (_name, context) => {
+  ])("%s is refused with the clear legacy-approval message (fail closed, resubmit needed)", async (_name, context) => {
     harness = buildHarness();
     fx.approvals = approvedWith(context);
-    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /persetujuan ini dibuat sebelum copy dicatat/);
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /snapshot copy versi 2.*Kembalikan ke Draft/);
+  });
+
+  it("a version 2 fingerprint with a non-string hash is refused as a changed copy", async () => {
+    harness = buildHarness();
+    fx.approvals = approvedWith({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42 } });
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /copy iklan berbeda dari yang disetujui/);
   });
 
   it("valid copy whose fingerprint matches the approval still goes on to the creative, with exactly that copy", async () => {

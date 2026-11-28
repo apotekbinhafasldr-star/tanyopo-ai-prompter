@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * Approval Guard v2: static invariants of the migration and its rollback (no database access). Behaviour on PostgreSQL (>= 22 negative,
+ * 8 positive, 4 concurrency scenarios, rollback, negative controls): supabase/tests/approval-guard/run-local.sh, run in CI by
+ * tests/integration/pg/approval-guard-sql.test.ts (job "pg-concurrency").
+ */
+const root = path.resolve(__dirname, "../../..");
+const read = (f: string) => readFileSync(path.join(root, f), "utf-8");
+const NAME = "20261128220000_prompter_approval_guard_v2";
+const MIG = `supabase/migrations/${NAME}.sql`;
+const DOWN = `supabase/rollback/${NAME}.down.sql`;
+const code = (s: string) => s.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
+const flat = (s: string) => code(s).replace(/\s+/g, " ");
+const up = flat(read(MIG));
+const down = flat(read(DOWN));
+
+describe("Approval Guard v2 migration: scope", () => {
+  it("lives in supabase/migrations (rollback outside) and sorts after the latest earlier migration", () => {
+    expect(existsSync(path.join(root, MIG))).toBe(true);
+    expect(existsSync(path.join(root, DOWN))).toBe(true);
+    const files = readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort();
+    expect(files.some((f) => f.endsWith(".down.sql"))).toBe(false);
+    expect(files[files.length - 1]).toBe(`${NAME}.sql`);
+    expect(files[files.length - 2]).toBe("20261127110000_prompter_consent_owner_audit_redaction.sql");
+  });
+
+  it("explicit transaction with lock and statement timeouts (up and down)", () => {
+    for (const [n, sql] of [["up", up], ["down", down]] as const) {
+      expect(sql.trim(), n).toMatch(/^begin; set local lock_timeout = '3s'; set local statement_timeout = '10s';/);
+      expect(sql.trim(), n).toMatch(/commit;$/);
+      expect((sql.match(/\bbegin;/g) ?? []).length, n).toBe(1);
+    }
+  });
+
+  it("creates only prompter_* objects; the shared fn_current_* helpers are called, never created, altered or dropped", () => {
+    const fns = [...up.matchAll(/create or replace function public\.([a-z0-9_]+)/g)].map((m) => m[1]).sort();
+    expect(fns).toEqual([
+      "prompter_approvals_guard_delete",
+      "prompter_approvals_guard_insert",
+      "prompter_approvals_guard_update",
+      "prompter_copy_fingerprint_v2",
+    ]);
+    expect(up).toMatch(/public\.fn_current_role\(\)/);
+    expect(up).not.toMatch(/(create|alter|drop)( or replace)? function public\.fn_current_/);
+    expect([...up.matchAll(/create (?:unique )?index (?:if not exists )?([a-z0-9_]+)/g)].map((m) => m[1])).toEqual(["prompter_approvals_one_active_launch"]);
+    expect(up).not.toMatch(/create table|alter table|drop table|create extension|create role|alter role|alter default privileges|cron\.|truncate table/);
+    expect(down).not.toMatch(/create table|alter table|drop table|drop schema|fn_current_/);
+  });
+
+  it("touches no other product table (UMKMpro, PUBLOE, MITAPENG, tenants, user_profiles, auth) other than reading campaigns", () => {
+    for (const sql of [up, down]) {
+      expect(sql).not.toMatch(/publoe|mitapeng|umkmpro|apotek|user_profiles|auth\.users/i);
+      expect(sql).not.toMatch(/(insert into|update|delete from|alter table|drop table|truncate)\s+(table\s+)?public\.(?!prompter_approvals\b)/);
+    }
+    expect(up).toContain("from public.prompter_master_campaigns c");
+  });
+
+  it("writes no row: no INSERT/UPDATE/DELETE statement on prompter_approvals (legacy rows are untouched)", () => {
+    expect(up).not.toMatch(/(insert into|update|delete from) public\.prompter_approvals/);
+    expect(down).not.toMatch(/(insert into|update|delete from) public\.prompter_approvals/);
+  });
+});
+
+describe("Approval Guard v2 migration: guard properties", () => {
+  it("every guard function is SECURITY DEFINER with a fixed search_path and no EXECUTE for clients", () => {
+    for (const f of ["prompter_approvals_guard_insert", "prompter_approvals_guard_update", "prompter_approvals_guard_delete"]) {
+      expect(up).toMatch(new RegExp(`create or replace function public\\.${f}\\(\\) returns trigger language plpgsql security definer set search_path = public, pg_temp`));
+      expect(up).toContain(`revoke all on function public.${f}() from public, anon, authenticated;`);
+    }
+    expect(up).toContain("revoke all on function public.prompter_copy_fingerprint_v2(jsonb) from public, anon, authenticated;");
+    expect(up).not.toMatch(/grant execute on function/);
+  });
+
+  it("hash function: built-in sha256 (no pgcrypto), netstring of UTF-8 byte lengths, immutable", () => {
+    expect(up).toContain("language sql immutable parallel safe");
+    expect(up).toContain("encode(sha256(convert_to(");
+    expect(up).toContain("octet_length(convert_to(p ->> 'headline', 'UTF8'))::text || ':' ||");
+    expect(up).not.toMatch(/pgcrypto|digest\(|extensions\./);
+  });
+
+  it("the three triggers and the DELETE policy are created idempotently", () => {
+    for (const t of ["insert", "update", "delete"]) {
+      expect(up).toContain(`drop trigger if exists prompter_approvals_guard_${t}_trg on public.prompter_approvals;`);
+      expect(up).toContain(`create trigger prompter_approvals_guard_${t}_trg before ${t} on public.prompter_approvals for each row execute function public.prompter_approvals_guard_${t}();`);
+    }
+    expect(up).toContain('drop policy if exists "Pengaju mencabut approval PENDING sendiri" on public.prompter_approvals;');
+    expect(up).toMatch(/create policy "Pengaju mencabut approval PENDING sendiri" on public\.prompter_approvals for delete using \( tenant_id = public\.fn_current_tenant_id\(\) and status = 'PENDING' and requested_by = auth\.uid\(\)/);
+    // the three existing policies are neither dropped nor recreated here
+    expect(up).not.toMatch(/(Lihat approval tenant sendiri|Owner\/marketing ajukan approval|Owner memutuskan approval)/);
+  });
+
+  it("unique partial index: only CAMPAIGN_LAUNCH, only PENDING/APPROVED", () => {
+    expect(up).toContain(
+      "create unique index if not exists prompter_approvals_one_active_launch on public.prompter_approvals (tenant_id, resource_id) where approval_type = 'CAMPAIGN_LAUNCH' and status in ('PENDING', 'APPROVED');",
+    );
+  });
+
+  it("transitions: PENDING -> APPROVED/REJECTED/EXPIRED and APPROVED -> EXPIRED only; Owner only; approver filled by the database", () => {
+    expect(up).toContain("(old.status = 'PENDING' and new.status in ('APPROVED', 'REJECTED', 'EXPIRED')) or (old.status = 'APPROVED' and new.status = 'EXPIRED')");
+    expect(up).toContain("if public.fn_current_role() is distinct from 'owner' then raise exception 'approval_owner_only'");
+    expect(up).toContain("new.decided_by := v_uid;");
+    expect(up).toContain("v_camp.status <> 'AWAITING_APPROVAL'");
+    expect(up).toContain("(new.context -> 'copy_snapshot' ->> 'version') is distinct from '2'");
+  });
+
+  it("revokes TRUNCATE, TRIGGER, REFERENCES from anon and authenticated; anon also loses INSERT/UPDATE/DELETE; authenticated keeps DML for RLS", () => {
+    expect(up).toContain("revoke truncate, trigger, references on table public.prompter_approvals from public, anon, authenticated;");
+    expect(up).toContain("revoke insert, update, delete on table public.prompter_approvals from anon;");
+    expect(up).not.toMatch(/revoke [^;]*\b(select|insert|update|delete)\b[^;]* from [^;]*authenticated/);
+  });
+});
+
+describe("Approval Guard v2 rollback", () => {
+  it("drops exactly what the migration created, idempotently, and restores the grants", () => {
+    for (const t of ["insert", "update", "delete"]) {
+      expect(down).toContain(`drop trigger if exists prompter_approvals_guard_${t}_trg on public.prompter_approvals;`);
+      expect(down).toContain(`drop function if exists public.prompter_approvals_guard_${t}();`);
+    }
+    expect(down).toContain("drop function if exists public.prompter_copy_fingerprint_v2(jsonb);");
+    expect(down).toContain("drop index if exists public.prompter_approvals_one_active_launch;");
+    expect(down).toContain('drop policy if exists "Pengaju mencabut approval PENDING sendiri" on public.prompter_approvals;');
+    expect(down).toContain("grant truncate, trigger, references on table public.prompter_approvals to anon, authenticated;");
+    expect(down).toContain("grant insert, update, delete on table public.prompter_approvals to anon;");
+  });
+
+  it("plain SQL without psql meta-commands", () => {
+    for (const f of [MIG, DOWN]) expect(read(f).split("\n").filter((l) => /^\s*\\/.test(l))).toEqual([]);
+  });
+});
+
+describe("Approval Guard v2: the harness exists and matches the migration name", () => {
+  it("run-local.sh, tests.sql, concurrency.sh and support.sql are present; the CI wrapper runs the harness", () => {
+    for (const f of ["run-local.sh", "tests.sql", "concurrency.sh", "support.sql"]) {
+      expect(existsSync(path.join(root, "supabase/tests/approval-guard", f)), f).toBe(true);
+    }
+    expect(read("supabase/tests/approval-guard/run-local.sh")).toContain(NAME);
+    expect(read("tests/integration/pg/approval-guard-sql.test.ts")).toContain("ALL APPROVAL GUARD CHECKS PASSED");
+  });
+
+  it("the golden vectors in the SQL suite and in the TypeScript suite are the same set", () => {
+    const sql = read("supabase/tests/approval-guard/tests.sql");
+    const ts = read("tests/unit/lib/copy-fingerprint-v2.test.ts");
+    for (const h of [
+      "d68c82e8bd2cabb5119a83575b9e37dd2f5eb27fa33508dd3c560282d7d943e4",
+      "6e73693b49b937026f2172cc516664316e4edd290366e6449d4aa6fb0ac3c5e9",
+      "804e34a7d2df7522b77ec933f2e0b140effa9bd9ff35cea082570e4dd418a6ac",
+      "abec0bdc24934079b13dc652d575e931fdb13b4791145b0b75ed5346704fa842",
+      "c3ee9835e72c99edb65a7bd9e438b3448428973e3aee12539fbbcfb51aa5604c",
+      "ec0c2366fbeb0b7af45a43922924d0d944814a4297fd00419d93a718782cb66a",
+      "6f0e699c60cbf2abb4db1639cb58e990531de1113c4909f112e0b3e384ade4ac",
+    ]) {
+      expect(sql, h).toContain(h);
+      expect(ts, h).toContain(h);
+    }
+  });
+});

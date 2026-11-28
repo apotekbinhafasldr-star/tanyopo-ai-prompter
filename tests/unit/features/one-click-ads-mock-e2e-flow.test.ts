@@ -672,7 +672,7 @@ describe("MOCK E2E (in-memory, BUKAN bukti E2E nyata) — (8) sidik jari copy te
     });
 
     const mark = world.db.log.length;
-    expect((await launch(CHANNEL_A1)).error).toMatch(/dibuat sebelum copy dicatat/);
+    expect((await launch(CHANNEL_A1)).error).toMatch(/snapshot copy versi 2/);
     expectNoPlatformContactAndNoWrites(mark);
   });
 });
