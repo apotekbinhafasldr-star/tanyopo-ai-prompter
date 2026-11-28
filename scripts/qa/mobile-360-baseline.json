@@ -691,10 +691,6 @@
     "reason": "Kontras teks di bawah 4,5:1 (audit A-6); elemen ini ada di main 4fef872, belum diperbaiki."
    },
    {
-    "key": "axe:color-contrast:.px-2",
-    "reason": "Kontras teks di bawah 4,5:1 (audit A-6); elemen ini ada di main 4fef872, belum diperbaiki."
-   },
-   {
     "key": "axe:color-contrast:.bg-orange-600",
     "reason": "Kontras teks di bawah 4,5:1 (audit A-6); elemen ini ada di main 4fef872, belum diperbaiki."
    },
