@@ -473,13 +473,22 @@ export async function scheduleChannelCampaignAction(
  * Deletes a DRAFT campaign. OWNER ONLY, checked here before any read or write (RLS alone would also let marketing
  * delete). Returns an honest result instead of redirecting silently: the client shows the error or navigates away.
  *
- * What is and is not removed (from the schema, see docs in the PR):
- *  - removed by cascade: the campaign's channel rows and optimization recommendations; a DRAFT campaign has never
- *    been launched, so it must have no performance or spend rows. If ANY marketing/manual metric row exists the
- *    delete is REFUSED (those would cascade away), and so it is if that check cannot be read (fail closed).
- *  - kept: audit logs (append-only, no FK), approval rows (no FK; PENDING ones are first marked EXPIRED so the
- *    queue shows nothing orphaned), AI job rows (FK set null), content items (set null).
- *  - a "campaign.deleted" audit row is written after a confirmed delete.
+ * Order (no migration, so no single transaction: see the PR for what that does and does not give):
+ *  1. read the campaign (tenant-bound), DRAFT only;
+ *  2. REFUSE when the campaign has any business history, fail closed on every unreadable/unavailable check:
+ *     conversions, attributions, platform metrics, manual metrics (table missing = refuse), approvals that were
+ *     ever APPROVED, channels with an external campaign id;
+ *  3. write the audit intent row `campaign.delete_requested` WITH before_data; if it cannot be written, REFUSE;
+ *  4. conditional DELETE (tenant + DRAFT, exactly one row). On failure/0 rows: best-effort `campaign.delete_failed`
+ *     (and the answer says whether even that could not be written);
+ *  5. only after a confirmed delete: close PENDING approvals (EXPIRED) and write `campaign.deleted` (best effort,
+ *     the intent row already holds the facts). A PENDING approval that cannot be closed is recorded in the audit
+ *     row (`pending_closed: false` + ids); it points at a campaign that no longer exists (orphan).
+ * DELETE comes BEFORE closing approvals on purpose: closing first lets a concurrent submit (which inserts its
+ * PENDING approval before reserving the slot) end with an AWAITING_APPROVAL campaign whose approval is already
+ * EXPIRED. The cost of this order is the orphan PENDING above, which is harmless.
+ * Kept: audit logs and approvals (no FK to campaign). Cascaded: channel rows and recommendations. Never deleted
+ * here: anything with metrics, conversions, attributions or an approved approval (refused in step 2).
  */
 export async function deleteCampaignAction(campaignId: string): Promise<CampaignActionState> {
   const session = await requireSessionContext();
@@ -489,7 +498,7 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
 
   const { data: campaign, error: campaignError } = await supabase
     .from("prompter_master_campaigns")
-    .select("id, status")
+    .select("id, status, name, daily_budget, total_budget, currency, channels, product_id")
     .eq("id", campaignId)
     .eq("tenant_id", session.tenantId)
     .maybeSingle();
@@ -499,32 +508,106 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
     return { error: "Hanya campaign berstatus Draft yang bisa dihapus. Batalkan pengajuan terlebih dahulu bila perlu." };
   }
 
-  const { data: metricRows, error: metricsError } = await supabase
-    .from("prompter_marketing_metrics")
+  // 2. Business history: any of it, or an unreadable answer, refuses the delete.
+  const UNREADABLE = { error: "Riwayat bisnis campaign tidak dapat diperiksa. Tidak ada yang dihapus, coba lagi." };
+  const HAS_HISTORY = {
+    error: "Campaign ini memiliki riwayat bisnis (konversi, atribusi, data performa/pengeluaran, persetujuan yang pernah disetujui, atau channel yang pernah diluncurkan), sehingga tidak bisa dihapus.",
+  };
+  for (const table of ["prompter_conversions", "prompter_attributions", "prompter_marketing_metrics"] as const) {
+    const { data: rows, error } = await supabase
+      .from(table)
+      .select("id")
+      .eq("tenant_id", session.tenantId)
+      .eq("master_campaign_id", campaignId)
+      .limit(1);
+    if (error || !Array.isArray(rows)) return UNREADABLE;
+    if (rows.length > 0) return HAS_HISTORY;
+  }
+  // Manual metrics live behind their own module (they are kept apart from this file on purpose).
+  const manual = await campaignHasManualMetrics(campaignId);
+  if (manual === "unavailable") {
+    return { error: "Pemeriksaan metrik manual belum tersedia di lingkungan ini, jadi campaign tidak dapat dihapus dengan aman. Hubungi admin LINOE." };
+  }
+  if (manual === "unreadable") return UNREADABLE;
+  if (manual === "yes") return HAS_HISTORY;
+
+  const { data: launchedChannels, error: channelError } = await supabase
+    .from("prompter_channel_campaigns")
     .select("id")
     .eq("tenant_id", session.tenantId)
     .eq("master_campaign_id", campaignId)
+    .not("external_campaign_id", "is", null)
     .limit(1);
-  // Manual metrics live behind their own module (they are kept apart from this file on purpose).
-  const manual = await campaignHasManualMetrics(campaignId);
-  if (metricsError || !Array.isArray(metricRows) || manual === "unreadable") {
-    return { error: "Data performa campaign tidak dapat diperiksa. Tidak ada yang dihapus, coba lagi." };
-  }
-  if (metricRows.length > 0 || manual === "yes") {
-    return { error: "Campaign ini memiliki data performa atau pengeluaran iklan, sehingga tidak bisa dihapus." };
-  }
+  if (channelError || !Array.isArray(launchedChannels)) return UNREADABLE;
+  if (launchedChannels.length > 0) return HAS_HISTORY;
 
-  // Mark any PENDING approval of this campaign EXPIRED first (owner-only UPDATE under RLS): nothing is left
-  // waiting for a decision on a campaign that no longer exists. Approval rows themselves are kept.
-  const { data: pending, error: pendingError } = await supabase
+  const { data: approvalRows, error: approvalReadError } = await supabase
     .from("prompter_approvals")
-    .select("id")
+    .select("id, status, decided_at")
     .eq("tenant_id", session.tenantId)
     .eq("resource_type", "prompter_master_campaigns")
-    .eq("resource_id", campaignId)
-    .eq("status", "PENDING");
-  if (pendingError || !Array.isArray(pending)) return { error: "Persetujuan campaign tidak dapat diperiksa. Tidak ada yang dihapus, coba lagi." };
-  if (pending.length > 0) {
+    .eq("resource_id", campaignId);
+  if (approvalReadError || !Array.isArray(approvalRows)) return UNREADABLE;
+  // "Ever approved": APPROVED now, or EXPIRED after a decision (recovery/cancel of an approved campaign keeps decided_at).
+  if (approvalRows.some((a) => a.status === "APPROVED" || (a.status === "EXPIRED" && a.decided_at))) return HAS_HISTORY;
+  const pendingIds = approvalRows.filter((a) => a.status === "PENDING").map((a) => a.id as string);
+
+  // 3. Audit BEFORE the delete, fail closed.
+  const { error: auditError } = await supabase.from("prompter_audit_logs").insert({
+    tenant_id: session.tenantId,
+    actor_user_id: session.userId,
+    action: "campaign.delete_requested",
+    resource_type: "prompter_master_campaigns",
+    resource_id: campaignId,
+    before_data: {
+      id: campaign.id,
+      name: campaign.name ?? null,
+      status: campaign.status,
+      daily_budget: campaign.daily_budget ?? null,
+      total_budget: campaign.total_budget ?? null,
+      currency: campaign.currency ?? null,
+      channels: campaign.channels ?? null,
+      product_id: campaign.product_id ?? null,
+      tenant_id: session.tenantId,
+      actor_user_id: session.userId,
+    } as unknown as Json,
+    context: { pending_approvals: pendingIds.length },
+  });
+  if (auditError) {
+    return { error: "Jejak audit penghapusan tidak dapat ditulis. Tidak ada yang dihapus, coba lagi." };
+  }
+
+  // 4. Conditional delete, exactly one row.
+  const failed = async (reason: string, message: string): Promise<CampaignActionState> => {
+    const { error } = await supabase.from("prompter_audit_logs").insert({
+      tenant_id: session.tenantId,
+      actor_user_id: session.userId,
+      action: "campaign.delete_failed",
+      resource_type: "prompter_master_campaigns",
+      resource_id: campaignId,
+      context: { reason },
+    });
+    return {
+      error: error
+        ? `${message} Catatan: audit kegagalan juga tidak dapat ditulis; baris audit "campaign.delete_requested" tetap ada tetapi penghapusan TIDAK terjadi.`
+        : message,
+    };
+  };
+  const { data: deleted, error: deleteError } = await supabase
+    .from("prompter_master_campaigns")
+    .delete()
+    .eq("id", campaignId)
+    .eq("tenant_id", session.tenantId)
+    .eq("status", "DRAFT")
+    .select("id");
+  if (deleteError) return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
+  if (!Array.isArray(deleted) || deleted.length !== 1) {
+    return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+  }
+
+  // 5. After the confirmed delete: close PENDING approvals and confirm in the audit trail (both best effort).
+  let pendingClosed = true;
+  if (pendingIds.length > 0) {
     const { data: expired, error: expireError } = await supabase
       .from("prompter_approvals")
       .update({ status: "EXPIRED" })
@@ -533,30 +616,18 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       .eq("resource_id", campaignId)
       .eq("status", "PENDING")
       .select("id");
-    if (expireError || !Array.isArray(expired) || expired.length !== pending.length) {
-      return { error: "Persetujuan yang menunggu tidak dapat ditutup. Tidak ada yang dihapus, coba lagi." };
+    if (expireError || !Array.isArray(expired) || expired.length < pendingIds.length) {
+      // The campaign is gone: report success, but keep the fact in the audit trail (the approval points at nothing).
+      pendingClosed = false;
     }
   }
-
-  const { data: deleted, error: deleteError } = await supabase
-    .from("prompter_master_campaigns")
-    .delete()
-    .eq("id", campaignId)
-    .eq("tenant_id", session.tenantId)
-    .eq("status", "DRAFT")
-    .select("id");
-  if (deleteError) return { error: "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya." };
-  if (!Array.isArray(deleted) || deleted.length !== 1) {
-    return { error: "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman." };
-  }
-
   await supabase.from("prompter_audit_logs").insert({
     tenant_id: session.tenantId,
     actor_user_id: session.userId,
     action: "campaign.deleted",
     resource_type: "prompter_master_campaigns",
     resource_id: campaignId,
-    context: {},
+    context: { pending_closed: pendingClosed, pending_approval_ids: pendingIds },
   });
 
   revalidatePath("/campaigns");

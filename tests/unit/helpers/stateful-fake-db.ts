@@ -147,6 +147,12 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
         filters.push([c, v]);
         return builder;
       },
+      // PostgREST `.not(column, "is", null)`: only the "is null" form is modelled (additive helper).
+      not: (c: string, op: string, v: unknown) => {
+        if (op !== "is" || v !== null) throw new Error("fake db: only .not(col, 'is', null) is modelled");
+        predicates.push((r) => r[c] !== null && r[c] !== undefined);
+        return builder;
+      },
       is: (c: string, v: unknown) => {
         predicates.push((r) => (v === null ? r[c] === null || r[c] === undefined : r[c] === v));
         return builder;
