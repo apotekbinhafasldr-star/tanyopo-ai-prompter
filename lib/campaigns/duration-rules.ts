@@ -1,6 +1,6 @@
 /**
  * SINGLE source of the campaign-duration rules, shared by the server (meta-flight.ts, campaign-input-checks.ts,
- * schemas/campaign.ts) and both Promote UIs (Quick Promote and the full wizard). Pure: no imports, no env, no network.
+ * schemas/campaign.ts) and both Promote UIs (Quick Promote and the full wizard). Pure: only imports the import-free meta-flight constants; no env, no network.
  *
  * Three layers, kept apart on purpose:
  *  1. LINOE input contract (every campaign, organic or paid): a whole number of days from 1 to 365.
@@ -12,9 +12,10 @@
  *  3. Never applied to organic campaigns (no budget) or to non-Meta channels.
  */
 
+import { LINOE_MAX_DURATION_DAYS, META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET } from "@/lib/campaigns/meta-flight";
+
+export { LINOE_MAX_DURATION_DAYS, META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET };
 export const LINOE_MIN_DURATION_DAYS = 1;
-export const LINOE_MAX_DURATION_DAYS = 365;
-export const META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET = 2;
 
 const META_CHANNELS: readonly string[] = ["FACEBOOK", "INSTAGRAM"];
 
