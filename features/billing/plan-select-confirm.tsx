@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils/cn";
+import { useBackToClose } from "@/lib/hooks/use-back-to-close";
 import { formatCurrency } from "@/lib/utils/format";
 import { changePlanAction, startCheckoutAction, type BillingActionState } from "@/features/billing/actions";
 import type { SubscriptionPlan } from "@/types/database";
@@ -64,6 +65,15 @@ export function PlanSelectConfirm({
     useCheckout ? startCheckoutAction : changePlanAction,
     initialState,
   );
+  const pendingRef = useRef(false);
+  useEffect(() => {
+    pendingRef.current = pending;
+  });
+
+  // Back fisik Android menutup konfirmasi (bukan meninggalkan halaman). Selama aksi berjalan, Back tidak membatalkan tampilan.
+  useBackToClose(confirming && !readOnly, () => {
+    if (!pendingRef.current) setConfirming(false);
+  });
 
   if (readOnly) {
     return <p className={cn("text-xs", mutedTextClassName)}>Hanya Owner yang dapat memilih paket.</p>;
@@ -103,6 +113,9 @@ export function PlanSelectConfirm({
             {state.error}
           </p>
         ) : null}
+        <p role="status" aria-live="polite" className="sr-only">
+          {pending ? "Memproses..." : ""}
+        </p>
         <div className="flex items-center gap-3">
           <button
             type="submit"
@@ -117,7 +130,10 @@ export function PlanSelectConfirm({
           <button
             type="button"
             onClick={() => setConfirming(false)}
-            className={cn("min-h-11 px-2 text-xs font-medium underline-offset-2 hover:underline", mutedTextClassName)}
+            disabled={pending}
+            // Tombol netral berlatar putih: kontrasnya tidak bergantung pada warna kartu paket (teks redup di atas
+            // kartu berwarna/gradasi hanya 3,8 sampai 4,2:1). zinc-900 pada putih = 17:1.
+            className="min-h-11 min-w-11 rounded-full bg-white px-4 text-sm font-medium text-zinc-900 shadow-sm underline-offset-2 hover:bg-white/90 hover:underline disabled:opacity-60"
           >
             Kembali
           </button>
