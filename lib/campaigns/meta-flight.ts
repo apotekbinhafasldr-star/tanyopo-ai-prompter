@@ -53,11 +53,22 @@ export function checkTotalBudgetCoverage(input: {
 }
 
 const DAY_MS = 86_400_000;
-const MIN_DURATION_DAYS = 2;
-const MAX_DURATION_DAYS = 365;
+/**
+ * OFFICIAL Meta rule (Marketing API, ad set `daily_budget`: "allowed only for ad sets with a duration (difference
+ * between end_time and start_time) longer than 24 hours"; developers.facebook.com Ad Campaign reference, read
+ * 2026-11-28). Whole days, so the smallest valid run is 2 days.
+ */
+const META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET = 2;
+/**
+ * INTERNAL LINOE limit, NOT a Meta rule: the Meta pages read on 2026-11-28 state no maximum duration (UNVERIFIED).
+ * It mirrors the schema ceiling (schemas/campaign.ts) and only stops absurd values from silently becoming "ongoing".
+ */
+const LINOE_MAX_DURATION_DAYS = 365;
+const MIN_DURATION_DAYS = META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET;
+const MAX_DURATION_DAYS = LINOE_MAX_DURATION_DAYS;
 
 const FLIGHT_DURATION_INVALID =
-  "Durasi campaign tidak valid untuk Meta (harus bilangan bulat 2 sampai 365 hari; budget harian Meta butuh durasi lebih dari 24 jam). Peluncuran dibatalkan; perbaiki durasi lalu ajukan ulang.";
+  "Durasi campaign tidak valid: harus bilangan bulat 2 sampai 365 hari. Minimal 2 hari karena Meta hanya menerima budget harian untuk durasi lebih dari 24 jam; batas 365 hari adalah batas LINOE sendiri, bukan aturan Meta. Peluncuran dibatalkan; perbaiki durasi lalu ajukan ulang.";
 const FLIGHT_DURATION_REQUIRED =
   "Budget total sudah ditetapkan tetapi durasi campaign belum diisi, sehingga pengeluaran harian tidak bisa dibatasi. Peluncuran dibatalkan; isi durasi campaign lalu ajukan ulang.";
 const FLIGHT_CLOCK_INVALID = "Waktu sistem tidak terbaca. Peluncuran dibatalkan; coba lagi.";

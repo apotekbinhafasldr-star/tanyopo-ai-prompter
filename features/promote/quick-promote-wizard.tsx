@@ -260,7 +260,7 @@ export function QuickPromoteWizard({
                       className="h-11"
                     />
                     {durationInvalid ? (
-                      <p role="status" className="text-xs text-danger">Isi bilangan bulat 2 sampai 365 hari (1 hari tidak cukup untuk budget harian Meta).</p>
+                      <p role="status" className="text-xs text-danger">Isi bilangan bulat 2 sampai 365 hari. Minimal 2 hari karena budget harian Meta butuh durasi lebih dari 24 jam; maksimal 365 hari adalah batas LINOE.</p>
                     ) : null}
                   </div>
                 ) : (

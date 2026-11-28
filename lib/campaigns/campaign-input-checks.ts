@@ -5,6 +5,7 @@ import { resolveTargetCountry } from "@/lib/campaigns/meta-launch-preflight";
  * Early (creation-time) checks of the country and the run length of a campaign (F-03), so a launch that Meta
  * would refuse is visible BEFORE the Owner's approval instead of after it. Pure: no network, database or env.
  *
+ * Official Meta rules vs internal LINOE limits: min 2 days (daily budget needs > 24 h) and end_time for lifetime budget are Meta's; the 365-day ceiling is LINOE's own.
  * Only rules that are VERIFIED in Meta's official documentation are enforced here:
  *  - `daily_budget` is "allowed only for ad sets with a duration (difference between end_time and start_time)
  *    longer than 24 hours" and `lifetime_budget` needs an `end_time`
@@ -38,7 +39,7 @@ export function checkCampaignCountry(input: {
       ? {
           ok: false,
           message:
-            "Negara target wajib diisi untuk campaign berbayar (budget terisi). Isi Negara (contoh: Indonesia atau ID); di Quick Promote kolomnya ada di bagian Lanjutan. Belum ada yang dibuat.",
+            "Negara target wajib diisi untuk campaign berbayar (budget terisi). Isi kolom Negara target (contoh: Indonesia atau ID): di Quick Promote ada di langkah 2, di wizard lengkap di langkah 4. Belum ada yang dibuat.",
         }
       : { ok: true };
   }
@@ -63,8 +64,8 @@ export function checkCampaignFlight(input: {
   return {
     ok: false,
     message: durationSet
-      ? "Durasi campaign harus bilangan bulat 2 sampai 365 hari: Meta hanya menerima budget harian untuk durasi lebih dari 24 jam (1 hari tidak cukup). Ubah durasi. Belum ada yang dibuat."
-      : "Budget total memerlukan durasi campaign agar pengeluaran harian bisa dibatasi (syarat peluncuran Meta). Isi durasi di wizard lengkap atau kosongkan budget total. Belum ada yang dibuat.",
+      ? "Durasi campaign harus bilangan bulat 2 sampai 365 hari. Minimal 2 hari karena Meta hanya menerima budget harian untuk durasi lebih dari 24 jam (1 hari tidak cukup); batas 365 hari adalah batas LINOE sendiri, bukan aturan Meta. Ubah durasi di kolom Durasi (Quick Promote langkah 2, wizard lengkap langkah 5). Belum ada yang dibuat."
+      : "Budget total memerlukan durasi campaign agar pengeluaran harian bisa dibatasi (Meta mewajibkan end_time untuk budget total/lifetime). Isi kolom Durasi (Quick Promote langkah 2, wizard lengkap langkah 5) atau kosongkan budget total. Belum ada yang dibuat.",
   };
 }
 
