@@ -46,10 +46,13 @@ export function QuickPromoteWizard({
   products,
   preselectedProductId,
   brandWhatsapp,
+  defaultCountry = "Indonesia",
 }: {
   products: ProductOption[];
   preselectedProductId?: string;
   brandWhatsapp?: string | null;
+  /** Negara target awal: preferensi tenant bila ada, jika tidak "Indonesia". Selalu terlihat dan dapat diubah. */
+  defaultCountry?: string;
 }) {
   const [step, setStep] = useState(1);
   const [productId, setProductId] = useState(preselectedProductId ?? "");
@@ -58,7 +61,9 @@ export function QuickPromoteWizard({
   const [totalBudget, setTotalBudget] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [channels, setChannels] = useState<string[]>([]);
-  const [targetCountry, setTargetCountry] = useState("");
+  const [targetCountry, setTargetCountry] = useState(defaultCountry);
+  const [durationChoice, setDurationChoice] = useState<"" | "7" | "14" | "30" | "custom">("");
+  const [customDays, setCustomDays] = useState("");
   const [targetRegion, setTargetRegion] = useState("");
   const [targetCity, setTargetCity] = useState("");
   const [audienceNotes, setAudienceNotes] = useState("");
@@ -71,7 +76,11 @@ export function QuickPromoteWizard({
   // need none). Only a filled-in but invalid (negative / non-numeric) value
   // blocks submit; the paid-launch step still requires a daily budget.
   const budgetInvalid = [dailyBudget, totalBudget].some((v) => v !== "" && !(Number(v) >= 0));
-  const canAdvance = step === 1 ? !!productId : objective.length > 0 && !budgetInvalid && destinationValid;
+  // Durasi opsional (kosong = tidak dibatasi). "Atur sendiri": bilangan bulat 2 sampai 365 (1 hari tidak ada: Meta butuh > 24 jam).
+  const durationValue = durationChoice === "custom" ? customDays.trim() : durationChoice;
+  const customNum = Number(customDays);
+  const durationInvalid = durationChoice === "custom" && !(Number.isInteger(customNum) && customNum >= 2 && customNum <= 365);
+  const canAdvance = step === 1 ? !!productId : objective.length > 0 && !budgetInvalid && destinationValid && !durationInvalid;
 
   function toggleChannel(value: string) {
     setChannels((prev) => (prev.includes(value) ? prev.filter((c) => c !== value) : [...prev, value]));
@@ -113,6 +122,7 @@ export function QuickPromoteWizard({
             <input key={c} type="hidden" name="channels" value={c} />
           ))}
           <input type="hidden" name="targetCountry" value={targetCountry} />
+          <input type="hidden" name="durationDays" value={durationValue} />
           <input type="hidden" name="targetRegion" value={targetRegion} />
           <input type="hidden" name="targetCity" value={targetCity} />
           <input type="hidden" name="audienceNotes" value={audienceNotes} />
@@ -207,6 +217,57 @@ export function QuickPromoteWizard({
                 </div>
               </div>
 
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="qp-country">Negara target</Label>
+                <Input id="qp-country" value={targetCountry} onChange={(e) => setTargetCountry(e.target.value)} className="h-11" />
+                <p className="text-xs text-muted-foreground">
+                  Awalnya {defaultCountry}; ubah bila iklan ditujukan ke negara lain. Wajib hanya untuk iklan berbayar.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2" role="group" aria-labelledby="qp-duration-label">
+                <p id="qp-duration-label" className="text-sm font-medium text-foreground">Durasi campaign (opsional)</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {([["7", "7 hari"], ["14", "14 hari"], ["30", "30 hari"], ["custom", "Atur sendiri"]] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setDurationChoice((prev) => (prev === value ? "" : value))}
+                      aria-pressed={durationChoice === value}
+                      className={cn(
+                        "min-h-11 rounded-[var(--radius-md)] border px-3 py-2 text-sm font-medium transition-colors",
+                        durationChoice === value
+                          ? "border-brand bg-brand-muted text-brand"
+                          : "border-border-strong text-foreground hover:bg-surface-muted",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {durationChoice === "custom" ? (
+                  <div className="flex flex-col gap-1.5">
+                    <Input
+                      aria-label="Durasi sendiri (hari)"
+                      aria-invalid={durationInvalid || undefined}
+                      type="number"
+                      min={2}
+                      max={365}
+                      inputMode="numeric"
+                      placeholder="2 sampai 365 hari"
+                      value={customDays}
+                      onChange={(e) => setCustomDays(e.target.value)}
+                      className="h-11"
+                    />
+                    {durationInvalid ? (
+                      <p role="status" className="text-xs text-danger">Isi bilangan bulat 2 sampai 365 hari (1 hari tidak cukup untuk budget harian Meta).</p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">Kosongkan bila tidak dibatasi. Budget total memerlukan durasi untuk iklan berbayar.</p>
+                )}
+              </div>
+
               <PurchaseDestinationField
                 key={productId}
                 websiteDefault={products.find((p) => p.id === productId)?.website_url}
@@ -257,11 +318,7 @@ export function QuickPromoteWizard({
                         ))}
                       </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="qp-country">Negara</Label>
-                        <Input id="qp-country" value={targetCountry} onChange={(e) => setTargetCountry(e.target.value)} className="h-11" />
-                      </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
                         <Label htmlFor="qp-region">Provinsi</Label>
                         <Input id="qp-region" value={targetRegion} onChange={(e) => setTargetRegion(e.target.value)} className="h-11" />

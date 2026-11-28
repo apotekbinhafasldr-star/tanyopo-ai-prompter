@@ -67,3 +67,28 @@ export function checkCampaignFlight(input: {
       : "Budget total memerlukan durasi campaign agar pengeluaran harian bisa dibatasi (syarat peluncuran Meta). Isi durasi di wizard lengkap atau kosongkan budget total. Belum ada yang dibuat.",
   };
 }
+
+/**
+ * Creation-time checks used by both Promote actions. Organic strategies (no daily and no total budget) are NEVER blocked
+ * by country or run length: both only matter for a paid launch. A country that is filled in but unknown is still refused.
+ */
+export function checkEarlyLaunchInputs(data: {
+  targetCountry?: string | null;
+  dailyBudget?: number | null;
+  totalBudget?: number | null;
+  durationDays?: number | null;
+  channels?: readonly string[] | null;
+  now?: Date;
+}): string | null {
+  const paidIntent = (data.dailyBudget ?? 0) > 0 || (data.totalBudget ?? 0) > 0;
+  const country = checkCampaignCountry({ country: data.targetCountry, paidIntent });
+  if (!country.ok) return country.message;
+  if (!paidIntent) return null;
+  const flight = checkCampaignFlight({
+    channels: data.channels,
+    durationDays: data.durationDays,
+    totalBudget: data.totalBudget,
+    now: data.now,
+  });
+  return flight.ok ? null : flight.message;
+}

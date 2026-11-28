@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkCampaignCountry, checkCampaignFlight, mayLaunchOnMeta } from "@/lib/campaigns/campaign-input-checks";
+import { checkCampaignCountry, checkCampaignFlight, checkEarlyLaunchInputs, mayLaunchOnMeta } from "@/lib/campaigns/campaign-input-checks";
 
 const NOW = new Date("2026-11-28T00:00:00Z");
 
@@ -52,5 +52,28 @@ describe("checkCampaignFlight (Meta: daily_budget needs duration > 24 h; lifetim
     expect(mayLaunchOnMeta(["TIKTOK"])).toBe(false);
     expect(mayLaunchOnMeta(["FACEBOOK"])).toBe(true);
     expect(mayLaunchOnMeta([])).toBe(true);
+  });
+});
+
+describe("checkEarlyLaunchInputs: organik tidak diblokir, berbayar tetap divalidasi", () => {
+  it("tanpa budget: tanpa negara dan durasi 1 hari tetap lolos (campaign organik)", () => {
+    expect(checkEarlyLaunchInputs({ targetCountry: "", durationDays: 1, channels: ["FACEBOOK"], now: NOW })).toBeNull();
+    expect(checkEarlyLaunchInputs({ targetCountry: undefined, dailyBudget: 0, totalBudget: 0, now: NOW })).toBeNull();
+  });
+
+  it("tanpa budget tetapi negara diisi dan tidak dikenal: tetap ditolak", () => {
+    expect(checkEarlyLaunchInputs({ targetCountry: "Negeri Antah Berantah", now: NOW })).toMatch(/./);
+  });
+
+  it("berbayar: negara kosong ditolak; durasi 1 hari ditolak; budget total tanpa durasi ditolak", () => {
+    expect(checkEarlyLaunchInputs({ targetCountry: "", dailyBudget: 50000, now: NOW })).toMatch(/Negara target wajib diisi/);
+    expect(checkEarlyLaunchInputs({ targetCountry: "Indonesia", dailyBudget: 50000, durationDays: 1, channels: ["FACEBOOK"], now: NOW })).toMatch(/2 sampai 365/);
+    expect(checkEarlyLaunchInputs({ targetCountry: "Indonesia", totalBudget: 500000, channels: ["FACEBOOK"], now: NOW })).toMatch(/Budget total memerlukan durasi/);
+  });
+
+  it("berbayar: durasi 7/14/30/custom 2 dan negara Indonesia lolos", () => {
+    for (const durationDays of [7, 14, 30, 2]) {
+      expect(checkEarlyLaunchInputs({ targetCountry: "Indonesia", dailyBudget: 50000, totalBudget: 5000000, durationDays, channels: ["FACEBOOK"], now: NOW })).toBeNull();
+    }
   });
 });

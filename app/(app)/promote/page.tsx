@@ -4,6 +4,7 @@ import { requireSessionContext } from "@/services/session";
 import { createClient } from "@/lib/supabase/server";
 import { PromoteWizard } from "@/features/promote/promote-wizard";
 import { QuickPromoteWizard } from "@/features/promote/quick-promote-wizard";
+import { countryLabel } from "@/lib/i18n/countries";
 import { resolveOwnHostsFromEnv, safeWebsiteDefault } from "@/lib/campaigns/purchase-destination";
 
 export const metadata: Metadata = { title: "Promote — LINOE" };
@@ -89,10 +90,12 @@ export default async function PromotePage({
 
   const { data: brand } = await supabase
     .from("prompter_brand_profiles")
-    .select("whatsapp_number")
+    .select("whatsapp_number, country_code")
     .eq("tenant_id", session.tenantId)
     .maybeSingle();
   const brandWhatsapp = brand?.whatsapp_number ?? null;
+  // Preferensi tenant bila ada (country_code dari onboarding), jika tidak "Indonesia".
+  const defaultCountry = brand?.country_code ? countryLabel(brand.country_code, "id") : "Indonesia";
 
   const preselectedProductId = product ?? handoffProductId ?? undefined;
 
@@ -121,7 +124,7 @@ export default async function PromotePage({
       {isAdvanced ? (
         <PromoteWizard products={productOptions} preselectedProductId={preselectedProductId} brandWhatsapp={brandWhatsapp} />
       ) : (
-        <QuickPromoteWizard products={productOptions} preselectedProductId={preselectedProductId} brandWhatsapp={brandWhatsapp} />
+        <QuickPromoteWizard products={productOptions} preselectedProductId={preselectedProductId} brandWhatsapp={brandWhatsapp} defaultCountry={defaultCountry} />
       )}
     </div>
   );
