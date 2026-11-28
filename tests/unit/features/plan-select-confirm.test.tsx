@@ -68,6 +68,20 @@ describe("PlanSelectConfirm: Back Android dan target ketuk (UNIT/jsdom)", () => 
     expect(cls).not.toContain("text-xs");
   });
 
+  it("'Kembali' berlatar putih dengan teks gelap sendiri: kontras tidak bergantung warna kartu (>=4,5:1)", () => {
+    renderCard({ mutedTextClassName: "text-white/80" });
+    choose();
+    const cls = screen.getByRole("button", { name: "Kembali" }).className.split(/\s+/);
+    expect(cls).toEqual(expect.arrayContaining(["bg-white", "text-zinc-900"]));
+    expect(cls).not.toContain("text-white/80");
+    // zinc-900 (#18181b) di atas putih, dihitung: harus >= 4,5
+    const lum = (hex: string) => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    expect((lum("#ffffff") + 0.05) / (lum("#18181b") + 0.05)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("tampil hanya-baca: tidak ada entri riwayat yang didorong", () => {
     const before = window.history.length;
     renderCard({ readOnly: true });

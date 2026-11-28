@@ -131,10 +131,9 @@ export function PlanSelectConfirm({
             type="button"
             onClick={() => setConfirming(false)}
             disabled={pending}
-            className={cn(
-              "min-h-11 min-w-11 px-3 text-sm font-medium underline-offset-2 hover:underline disabled:opacity-60",
-              mutedTextClassName,
-            )}
+            // Tombol netral berlatar putih: kontrasnya tidak bergantung pada warna kartu paket (teks redup di atas
+            // kartu berwarna/gradasi hanya 3,8 sampai 4,2:1). zinc-900 pada putih = 17:1.
+            className="min-h-11 min-w-11 rounded-full bg-white px-4 text-sm font-medium text-zinc-900 shadow-sm underline-offset-2 hover:bg-white/90 hover:underline disabled:opacity-60"
           >
             Kembali
           </button>
