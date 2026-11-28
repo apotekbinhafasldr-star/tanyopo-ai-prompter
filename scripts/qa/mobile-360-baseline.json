@@ -415,14 +415,6 @@
   ],
   "demo_analytics": [
    {
-    "key": "viewport",
-    "reason": "Konten melebihi lebar 360px (overflow horizontal); ada di main 4fef872, belum diperbaiki."
-   },
-   {
-    "key": "overflowX",
-    "reason": "Konten melebihi lebar 360px (overflow horizontal); ada di main 4fef872, belum diperbaiki."
-   },
-   {
     "key": "target<44:a:Kebijakan Privasi",
     "reason": "Target ketuk di bawah 44px terukur di Chromium 360px; ada di main 4fef872, belum diperbaiki (tindak lanjut U4)."
    },
