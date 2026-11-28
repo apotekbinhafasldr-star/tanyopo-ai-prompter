@@ -123,10 +123,10 @@ Tes baru (semua UNIT, tanpa jaringan, tanpa database):
 |---|---|
 | `security-route-registry.test.ts` | Daftar 22 route + mekanisme autentikasi + keselarasan eksempsi `proxy.ts` + urutan verifikasi sebelum klien privilese |
 | `security-tenant-binding.test.ts` | Tidak ada tenant dari request; semua server action mengautentikasi; kueri kredensial service-role memfilter tenant |
-| `security-open-redirect.test.ts` | 18 vektor pada dua route + penolakan tipe OTP selain `signup` |
+| `security-open-redirect.test.ts` | DIKELUARKAN dari PR ini (drift terhadap main: pesan `?notice=link_invalid` dari #146); salinan di paket perbaikan terpisah, belum dipasang |
 | `security-error-leak.test.ts` | Mengunci tepat 4 route yang membocorkan `err.message` (SEC-03) dan perilaku 500 saat ini |
 | `security-auth-abuse-controls.test.ts` | Dibalik dari "mengunci celah" menjadi menguji perilaku aman SEC-01/SEC-02 (XFF palsu tidak mengubah bucket, IP null masuk bucket bersama, login dibatasi setelah N gagal, reset saat sukses, pesan generik, fail-safe) plus regresi login/daftar/OTP normal |
-| `security-repo-hygiene.test.ts` | Pola rahasia, berkas `.env`, `.env.example`, keamanan workflow pada repo publik |
+| `security-repo-hygiene.test.ts` | DIKELUARKAN dari PR ini (drift terhadap workflow QA baru di main); salinan di paket perbaikan terpisah, belum dipasang |
 
 Cara kerja kunci "keadaan saat ini": tes lulus selama celah ada dan GAGAL saat celah ditutup; pesan kegagalan memberi tahu bahwa tes perlu dibalik menjadi penjaga perbaikan. Itu disengaja, bukan tanda regresi. Pengecualian: `security-auth-abuse-controls.test.ts` sudah dibalik di PR perbaikan SEC-01/SEC-02 dan kini menjaga perilaku aman.
 
