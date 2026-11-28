@@ -21,7 +21,7 @@ describe.skipIf(!pgEnabled)("approval guard SQL harness", () => {
     const run = spawnSync("bash", [script], {
       encoding: "utf8",
       timeout: 240_000,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", PGHOST: cfg.host, PGPORT: cfg.port, PGUSER: cfg.user, PGPASSWORD: cfg.password, PGDATABASE: cfg.database },
+      env: { ...process.env, PGHOST: cfg.host, PGPORT: cfg.port, PGUSER: cfg.user, PGPASSWORD: cfg.password, PGDATABASE: cfg.database },
     });
     const out = `${run.stdout}\n${run.stderr}`;
     expect(out, out).toContain("ALL APPROVAL GUARD CHECKS PASSED");
