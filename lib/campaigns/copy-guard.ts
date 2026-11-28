@@ -131,7 +131,7 @@ export const COPY_CHANGED_MESSAGE =
  * approval is never upgraded or trusted: the copy it covers was never recorded in a form the database verified.
  */
 export const COPY_SNAPSHOT_LEGACY_MESSAGE =
-  'Peluncuran dibatalkan: persetujuan ini dibuat sebelum pencatatan copy yang diverifikasi database (snapshot copy versi 2), sehingga copy yang disetujui Owner tidak dapat dibuktikan. Persetujuan lama tidak diubah otomatis. Buka halaman campaign: pilih "Kembalikan ke Draft" (jika sudah Terjadwal) atau "Batalkan pengajuan" (jika menunggu persetujuan), tinjau copy-nya, lalu ajukan dan setujui ulang. Tidak ada yang dikirim ke platform.';
+  'Peluncuran dibatalkan: persetujuan ini dibuat sebelum copy dicatat dengan snapshot copy versi 2 yang diverifikasi database, sehingga copy yang disetujui Owner tidak dapat dibuktikan. Persetujuan lama tidak diubah otomatis. Buka halaman campaign: pilih "Kembalikan ke Draft" (jika sudah Terjadwal) atau "Batalkan pengajuan" (jika menunggu persetujuan), tinjau copy-nya, lalu ajukan dan setujui ulang. Tidak ada yang dikirim ke platform.';
 
 /**
  * Compares the approval's recorded copy fingerprint with the proposal that would be launched. Fail closed: only a version 2

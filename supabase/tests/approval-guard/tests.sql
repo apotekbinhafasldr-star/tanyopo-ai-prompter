@@ -261,6 +261,19 @@ begin
     and (select status from public.prompter_approvals where id = '11111111-0000-4000-8000-000000000003') = 'APPROVED', r);
   r := as_user(ob, 'update public.prompter_approvals set status = ''EXPIRED'' where id = ''11111111-0000-4000-8000-000000000001''');
   perform chk('P6b a legacy row of tenant ta is invisible to owner B', r = 'OK:0', r);
+  -- P6c the legacy rows are never stamped or upgraded: no guard key, no v2 snapshot, context untouched even after a reason update
+  r := as_user(oa, 'update public.prompter_approvals set reason = ''catatan owner'' where id = ''11111111-0000-4000-8000-000000000001''');
+  perform chk('P6c legacy APPROVED rows are never stamped: no context.guard, no copy_snapshot v2, context unchanged after a reason update',
+    r = 'OK:1'
+    and (select count(*) from public.prompter_approvals where id::text like '11111111-%' and (context ? 'guard' or context->'copy_snapshot'->>'version' = '2')) = 0
+    and (select context::text from public.prompter_approvals where id = '11111111-0000-4000-8000-000000000001') = '{"daily_budget": 1}'
+    and (select status from public.prompter_approvals where id = '11111111-0000-4000-8000-000000000001') = 'APPROVED', r);
+  -- P6d a PENDING without a v2 snapshot can never be approved, so an old copy cannot be authorised at approval time either
+  c2 := camp(ta, 'AWAITING_APPROVAL');
+  insert into public.prompter_approvals(tenant_id, approval_type, status, resource_type, resource_id, context)
+    values (ta, 'CAMPAIGN_LAUNCH', 'PENDING', 'prompter_master_campaigns', c2, '{"copy_snapshot":{"version":1,"algorithm":"sha256","hash":"x"}}');
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c2));
+  perform chk('P6d approving a row without a v2 snapshot -> approval_campaign_changed (nothing is authorised by approval time)', r like '%approval_campaign_changed%' and (ap(c2)).status = 'PENDING', r);
   -- P7 trusted server paths (no JWT subject) keep working: service_role and the table owner
   c2 := gen_random_uuid();
   r := as_role('service_role', null, ins_sql(c2, ta, '{"k":1}', 'APPROVED', oa));

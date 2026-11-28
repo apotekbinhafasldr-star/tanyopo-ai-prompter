@@ -97,6 +97,7 @@ describe("buildCopySnapshot / checkApprovalCopySnapshot: only a matching version
 
   it("the legacy message is Indonesian, says what to do and promises no side effect", () => {
     expect(COPY_SNAPSHOT_LEGACY_MESSAGE).toMatch(/snapshot copy versi 2/);
+    expect(COPY_SNAPSHOT_LEGACY_MESSAGE).toMatch(/dibuat sebelum copy dicatat/);
     expect(COPY_SNAPSHOT_LEGACY_MESSAGE).toMatch(/Kembalikan ke Draft/);
     expect(COPY_SNAPSHOT_LEGACY_MESSAGE).toMatch(/Tidak ada yang dikirim ke platform/);
     expect(COPY_SNAPSHOT_LEGACY_MESSAGE).toMatch(/tidak diubah otomatis/);
