@@ -34,6 +34,7 @@ function toStep2(props: { defaultCountry?: string } = {}) {
   return view;
 }
 const hidden = (c: HTMLElement, name: string) => (c.querySelector(`input[type="hidden"][name="${name}"]`) as HTMLInputElement).value;
+const metaWarnings = () => screen.queryAllByRole("status").some((n) => /Meta/.test(n.textContent ?? ""));
 const submit = () => screen.getByRole("button", { name: /Buat Strategi dengan AI/ });
 
 describe("Quick Promote: negara terlihat dengan default, durasi 7/14/30/Atur sendiri", () => {
@@ -75,20 +76,52 @@ describe("Quick Promote: negara terlihat dengan default, durasi 7/14/30/Atur sen
     expect(hidden(container, "durationDays")).toBe("");
   });
 
-  it("Atur sendiri: 1 dan di luar 2..365 ditolak (tombol nonaktif), 2 dan 45 diterima", () => {
+  it("Atur sendiri organik (tanpa budget): 1 hari DITERIMA, di luar 1..365 atau desimal ditolak; tidak ada peringatan Meta", () => {
     const { container } = toStep2();
     fireEvent.click(screen.getByRole("button", { name: "Atur sendiri" }));
     const input = screen.getByLabelText("Durasi sendiri (hari)");
     expect(submit()).toBeDisabled(); // dipilih tetapi kosong
-    for (const bad of ["1", "0", "366", "2.5", "-3"]) {
+    for (const bad of ["0", "366", "2.5", "-3"]) {
       fireEvent.change(input, { target: { value: bad } });
       expect(submit(), bad).toBeDisabled();
       expect(input).toHaveAttribute("aria-invalid", "true");
     }
-    for (const good of ["2", "45", "365"]) {
+    for (const good of ["1", "2", "45", "365"]) {
       fireEvent.change(input, { target: { value: good } });
       expect(submit(), good).toBeEnabled();
       expect(hidden(container, "durationDays")).toBe(good);
     }
+    expect(metaWarnings()).toBe(false);
+  });
+
+  it("Atur sendiri dengan budget harian (Meta mungkin): 1 hari ditolak dengan pesan Meta, 2 diterima", () => {
+    toStep2();
+    fireEvent.change(screen.getByPlaceholderText("Budget harian (IDR)"), { target: { value: "50000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Atur sendiri" }));
+    const input = screen.getByLabelText("Durasi sendiri (hari)");
+    fireEvent.change(input, { target: { value: "1" } });
+    expect(submit()).toBeDisabled();
+    expect(metaWarnings()).toBe(true);
+    fireEvent.change(input, { target: { value: "2" } });
+    expect(submit()).toBeEnabled();
+  });
+
+  it("budget harian + channel non-Meta (TikTok saja): 1 hari diterima, tanpa peringatan Meta", () => {
+    toStep2();
+    fireEvent.change(screen.getByPlaceholderText("Budget harian (IDR)"), { target: { value: "50000" } });
+    fireEvent.click(screen.getByRole("button", { name: /Pengaturan Lanjutan/ }));
+    fireEvent.click(screen.getByRole("button", { name: "TikTok" }));
+    fireEvent.click(screen.getByRole("button", { name: "Atur sendiri" }));
+    fireEvent.change(screen.getByLabelText("Durasi sendiri (hari)"), { target: { value: "1" } });
+    expect(submit()).toBeEnabled();
+    expect(metaWarnings()).toBe(false);
+  });
+
+  it("budget total tanpa durasi (Meta mungkin) memblokir; memilih 7 hari membuka", () => {
+    toStep2();
+    fireEvent.change(screen.getByLabelText("Budget total (IDR)"), { target: { value: "500000" } });
+    expect(submit()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "7 hari" }));
+    expect(submit()).toBeEnabled();
   });
 });

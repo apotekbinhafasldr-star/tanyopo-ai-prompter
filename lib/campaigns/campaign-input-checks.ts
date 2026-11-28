@@ -1,4 +1,5 @@
 import { resolveMetaFlightEndTime } from "@/lib/campaigns/meta-flight";
+import { mayLaunchOnMeta } from "@/lib/campaigns/duration-rules";
 import { resolveTargetCountry } from "@/lib/campaigns/meta-launch-preflight";
 
 /**
@@ -18,15 +19,9 @@ import { resolveTargetCountry } from "@/lib/campaigns/meta-launch-preflight";
  * duration beyond the "end_time required" rule.
  */
 
-const META_CHANNELS: readonly string[] = ["FACEBOOK", "INSTAGRAM"];
+export { mayLaunchOnMeta };
 
 export type CampaignInputCheck = { ok: true } | { ok: false; message: string };
-
-/** True when Meta can be one of the campaign's channels: an explicit Meta channel, or no choice yet (AI picks). */
-export function mayLaunchOnMeta(channels: readonly string[] | undefined | null): boolean {
-  if (!channels || channels.length === 0) return true;
-  return channels.some((c) => META_CHANNELS.includes(c));
-}
 
 export function checkCampaignCountry(input: {
   country: string | null | undefined;

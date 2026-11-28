@@ -14,6 +14,13 @@ import { formatCurrency, productTypeLabel, channelLabel, goalLabel } from "@/lib
 import { primaryGoals } from "@/schemas/onboarding";
 import { channelOptions } from "@/schemas/campaign";
 import { PurchaseDestinationField } from "@/features/promote/purchase-destination-field";
+import {
+  LINOE_MAX_DURATION_DAYS,
+  LINOE_MIN_DURATION_DAYS,
+  META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET,
+  checkDurationForSubmit,
+  metaDurationRuleApplies,
+} from "@/lib/campaigns/duration-rules";
 import { summarizeDestinationInput, type DestinationType } from "@/lib/campaigns/purchase-destination";
 import {
   generateCampaignDraftAction,
@@ -60,12 +67,20 @@ export function PromoteWizard({
 
   const selectedProduct = products.find((p) => p.id === productId);
 
+  // Aturan durasi dari satu sumber bersama dengan server (lib/campaigns/duration-rules.ts): 1 sampai 365 hari (batas LINOE);
+  // minimal 2 hari hanya untuk iklan berbayar yang bisa ke Meta, tidak untuk organik atau channel non-Meta.
+  const durationCheck = checkDurationForSubmit({ raw: durationDays, dailyBudget, totalBudget, channels });
+  const metaMinApplies = metaDurationRuleApplies({
+    paidIntent: Number(dailyBudget) > 0 || Number(totalBudget) > 0,
+    channels,
+  });
+
   const canAdvanceFrom: Record<number, boolean> = {
     1: !!productId,
     2: objective.length > 0,
     3: channels.length > 0,
     4: true,
-    5: true,
+    5: durationCheck.ok,
     6: destinationValid,
     7: true,
   };
@@ -236,7 +251,19 @@ export function PromoteWizard({
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="durationDays">Durasi (hari)</Label>
-                  <Input id="durationDays" type="number" min={1} value={durationDays} onChange={(e) => setDurationDays(e.target.value)} />
+                  <Input
+                    id="durationDays"
+                    type="number"
+                    min={metaMinApplies ? META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET : LINOE_MIN_DURATION_DAYS}
+                    max={LINOE_MAX_DURATION_DAYS}
+                    value={durationDays}
+                    aria-invalid={!durationCheck.ok || undefined}
+                    aria-describedby={!durationCheck.ok ? "durationDays-error" : undefined}
+                    onChange={(e) => setDurationDays(e.target.value)}
+                  />
+                  {!durationCheck.ok ? (
+                    <p id="durationDays-error" role="status" className="text-xs text-danger">{durationCheck.message}</p>
+                  ) : null}
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <Label htmlFor="startDate">Tanggal Mulai</Label>
