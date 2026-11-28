@@ -5,16 +5,23 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { requireSessionContext } from "@/services/session";
 import {
-  CampaignProposalSchema,
+  CampaignProposalGenerationSchema,
+  normalizeProposalAdditions,
+  findCopyLengthViolations,
   withPrimaryCandidate,
   withRecommendedChannels,
   selectCandidate,
   type CampaignProposal,
 } from "@/schemas/ai/campaign-proposal";
 import { buildSystemPreamble, buildCampaignProposalPrompt } from "@/lib/ai/prompts";
+import { checkChannelAllocation } from "@/lib/campaigns/channel-allocation";
+import { canEditCampaign, CAMPAIGN_EDIT_FORBIDDEN_MESSAGE } from "@/lib/campaigns/campaign-roles";
+import { evaluateCopyGuard, buildCopySnapshot, COPY_SNAPSHOT_KEY } from "@/lib/campaigns/copy-guard";
+import { readCopyGuardContext } from "@/services/copy-guard-context";
 import { runAiJob } from "@/services/ai-jobs";
 import {
   syncChannelCampaigns,
+  readChannelAllocationRows,
   isMirrorConfirmed,
   mirrorChannelCampaignStatus,
   transitionMasterCampaign,
@@ -26,6 +33,7 @@ import {
 import { getTenantChannelPerformance } from "@/services/channel-performance";
 import { getOrCreateBudgetPolicy, getMonthToDateSpend, checkBudgetGuard } from "@/services/budget-guard";
 import { evaluateApprovalThreshold } from "@/lib/campaigns/approval-threshold";
+import { checkCampaignLimitCoverage } from "@/lib/campaigns/campaign-limit";
 import { parseLocalDateTimeInZone } from "@/lib/scheduling/recommend-time";
 import type { ApprovalStatus, Json } from "@/types/database";
 import { campaignHasManualAdMetrics } from "@/features/campaigns/manual-metrics-actions";
@@ -49,6 +57,10 @@ export interface CampaignActionState {
 
 export async function regenerateCampaignProposalAction(campaignId: string): Promise<CampaignActionState> {
   const session = await requireSessionContext();
+  // Role first (server-side, FIX-195-SERVER-AUTHORIZATION): before any read, AI call, quota use or write.
+  if (!canEditCampaign(session.role)) {
+    return { error: CAMPAIGN_EDIT_FORBIDDEN_MESSAGE };
+  }
   const supabase = await createClient();
 
   const { data: campaign, error: campaignError } = await supabase
@@ -129,7 +141,7 @@ export async function regenerateCampaignProposalAction(campaignId: string): Prom
     tenantId: session.tenantId,
     actorUserId: session.userId,
     jobType: "CAMPAIGN_PROPOSAL",
-    schema: CampaignProposalSchema,
+    schema: CampaignProposalGenerationSchema,
     system: buildSystemPreamble(brandProfile),
     prompt: buildCampaignProposalPrompt(product, inputs, promptDestination),
     inputReference: { product_id: product.id, campaign_id: campaignId, ...inputs },
@@ -139,7 +151,7 @@ export async function regenerateCampaignProposalAction(campaignId: string): Prom
     return { error: result.error };
   }
 
-  const regenerated = withRecommendedChannels(withPrimaryCandidate(result.data));
+  const regenerated = withRecommendedChannels(withPrimaryCandidate(normalizeProposalAdditions(result.data)));
   const proposal =
     existingDestinationRaw === undefined || existingDestinationRaw === null
       ? regenerated
@@ -186,6 +198,10 @@ export async function selectCampaignCandidateAction(
   candidateIndex: number,
 ): Promise<CampaignActionState> {
   const session = await requireSessionContext();
+  // Role first (server-side, FIX-195-SERVER-AUTHORIZATION): before any read, AI call, quota use or write.
+  if (!canEditCampaign(session.role)) {
+    return { error: CAMPAIGN_EDIT_FORBIDDEN_MESSAGE };
+  }
   const supabase = await createClient();
 
   const { data: campaign, error: fetchError } = await supabase
@@ -285,6 +301,10 @@ export async function updateCampaignCopyAction(
   formData: FormData,
 ): Promise<CampaignActionState> {
   const session = await requireSessionContext();
+  // Role first (server-side, FIX-195-SERVER-AUTHORIZATION): before any read, AI call, quota use or write.
+  if (!canEditCampaign(session.role)) {
+    return { error: CAMPAIGN_EDIT_FORBIDDEN_MESSAGE };
+  }
   const supabase = await createClient();
 
   const headline = formData.get("headline");
@@ -307,7 +327,25 @@ export async function updateCampaignCopyAction(
     return { error: "Campaign yang sudah diajukan tidak bisa diedit." };
   }
 
-  const currentProposal = (campaign.ai_proposal ?? {}) as Record<string, Json>;
+  // A null or non-object stored proposal (never spread: a string/array would leak index keys) starts from {}, so the
+  // editor can recover a campaign whose proposal is missing or malformed.
+  const currentProposal = (
+    campaign.ai_proposal !== null && typeof campaign.ai_proposal === "object" && !Array.isArray(campaign.ai_proposal)
+      ? campaign.ai_proposal
+      : {}
+  ) as Record<string, Json>;
+
+  // Server-side length guard. The editor's HTML maxLength is only a convenience: a crafted request could store
+  // copy the proposal schema rejects, which would make the submit gate fall back to a partial scan.
+  const lengthViolations = findCopyLengthViolations({
+    hook: typeof hook === "string" ? hook : undefined,
+    headline: typeof headline === "string" ? headline : undefined,
+    primary_text: typeof primaryText === "string" ? primaryText : undefined,
+    cta: typeof cta === "string" ? cta : undefined,
+  });
+  if (lengthViolations.length > 0) {
+    return { error: `Teks melebihi batas panjang (${lengthViolations.join(", ")}). Persingkat lalu simpan lagi.` };
+  }
 
   const updatedProposal: Record<string, Json> = {
     ...currentProposal,
@@ -461,7 +499,7 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
 
   const { data: campaign, error: campaignError } = await supabase
     .from("prompter_master_campaigns")
-    .select("id, status, daily_budget, total_budget, currency, ai_proposal, product_id")
+    .select("id, status, daily_budget, total_budget, duration_days, currency, ai_proposal, product_id")
     .eq("id", campaignId)
     .eq("tenant_id", session.tenantId)
     .single();
@@ -507,6 +545,45 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
     return { error: guardResult.reason };
   }
 
+  // Same per-campaign cap rule the launch re-checks: a campaign without a total budget
+  // is never asked of the Owner when its spend could not be bounded by the cap.
+  const campaignLimit = checkCampaignLimitCoverage({
+    campaignLimit: policy.campaign_limit,
+    dailyBudget: campaign.daily_budget,
+    totalBudget: campaign.total_budget,
+    durationDays: campaign.duration_days,
+  });
+  if (!campaignLimit.ok) {
+    return { error: campaignLimit.message };
+  }
+
+  // Quality Gate, enforced on the server (PR-5) by the SAME validator the launch uses (lib/campaigns/copy-guard.ts):
+  // required active copy, length limits and the full Quality Gate (or, for a proposal the schema does not accept,
+  // the reduced check, which is NOT a gate pass). Nothing has been written yet, so a refusal leaves no approval
+  // row and no status change. Only the ACTIVE copy (headline, primary_text, cta, hook) is enforced; the page still
+  // shows findings for every candidate as advice.
+  const copyGuard = await evaluateCopyGuard(campaign.ai_proposal, {
+    action: "SUBMIT",
+    loadContext: () => readCopyGuardContext(supabase, session.tenantId, campaign.product_id),
+  });
+  if (!copyGuard.ok) {
+    return { error: copyGuard.message };
+  }
+  // The copy the Owner is approving, recorded in the approval so the launch can refuse a different copy.
+  const copySnapshot = buildCopySnapshot(campaign.ai_proposal);
+
+  // Budget allocation across channels, checked with the launch's own rules BEFORE an approval exists (F-01): a
+  // split that the launch would refuse (missing/invalid share, not adding up to 100%, paid channel at 0%) must not
+  // reach the Owner. A read failure refuses too (fail closed).
+  const allocationRows = await readChannelAllocationRows(supabase, session.tenantId, campaignId);
+  if (!allocationRows.ok) {
+    return { error: "Gagal membaca alokasi budget channel. Pengajuan tidak dibuat, coba lagi." };
+  }
+  const allocationCheck = checkChannelAllocation(allocationRows.rows);
+  if (!allocationCheck.ok) {
+    return { error: allocationCheck.error };
+  }
+
   const { error: approvalError } = await supabase.from("prompter_approvals").insert({
     tenant_id: session.tenantId,
     approval_type: "CAMPAIGN_LAUNCH",
@@ -527,6 +604,8 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
         }).required,
       },
       destination_snapshot: destinationSnapshot,
+      // Fingerprint of the active copy being approved; the launch refuses a different copy (FIX-195-LAUNCH-GUARD).
+      [COPY_SNAPSHOT_KEY]: copySnapshot,
     } as unknown as Json,
   });
 

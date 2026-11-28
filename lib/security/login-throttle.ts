@@ -94,3 +94,28 @@ export function resetLoginThrottle(bucket: AuthClientBucket, email: string): voi
     /* fail-safe */
   }
 }
+
+/**
+ * Password-reset request brake (forgotPasswordAction). Counts EVERY accepted request (the answer is the same whether
+ * or not the address exists, so the count leaks nothing). Keyed by IP+email and by IP, never by email alone, so
+ * nobody can use it to stop a victim from requesting their own reset. In-memory, per instance: a brake, not a gate.
+ * Fails open if the limiter throws.
+ */
+export const FORGOT_PAIR_LIMIT = 3;
+export const FORGOT_IP_LIMIT = 10;
+export const FORGOT_UNIDENTIFIED_LIMIT = 30;
+export const FORGOT_WINDOW_MS = 60 * 60 * 1000;
+export const FORGOT_THROTTLED_MESSAGE = "Terlalu banyak permintaan atur ulang kata sandi. Silakan coba lagi dalam beberapa saat.";
+
+export function consumeForgotPasswordThrottle(bucket: AuthClientBucket, email: string, now: number = Date.now()): boolean {
+  try {
+    const ipLimit = bucket.identified ? FORGOT_IP_LIMIT : FORGOT_UNIDENTIFIED_LIMIT;
+    if (!peekRateLimit(`forgot-ip:${bucket.key}`, ipLimit, FORGOT_WINDOW_MS, now).allowed) return false;
+    if (!peekRateLimit(`forgot-pair:${bucket.key}:${normalizeEmail(email)}`, FORGOT_PAIR_LIMIT, FORGOT_WINDOW_MS, now).allowed) return false;
+    checkRateLimit(`forgot-ip:${bucket.key}`, ipLimit, FORGOT_WINDOW_MS, now);
+    checkRateLimit(`forgot-pair:${bucket.key}:${normalizeEmail(email)}`, FORGOT_PAIR_LIMIT, FORGOT_WINDOW_MS, now);
+    return true;
+  } catch {
+    return true;
+  }
+}

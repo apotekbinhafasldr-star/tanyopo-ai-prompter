@@ -37,7 +37,7 @@ Legenda bukti: **K** = terbukti dari kode/tes di repo (2026-11-11). **D** = klai
 | G7 | Pemantau uptime aktif (UptimeRobot, RUNBOOK bagian 5) dengan alert ke HP | WAJIB | **BELUM (F)** | Lihat bagian 8 |
 | G8 | Backup/restore: rujuk Draft PR #116 (`docs/BACKUP_RESTORE.md`). Rencana unduh cadangan sebelum undangan | WAJIB | **Mengikuti PR #116** | Paket Supabase menentukan ada tidaknya backup harian ([Supabase backups](https://supabase.com/docs/guides/platform/backups), diakses 2026-11-11: harian hanya Pro/Team/Enterprise; Free diminta ekspor sendiri). Proyek `umkmpro-ai` dibagi dengan aplikasi lain |
 | G9 | Syarat PSE Lingkup Privat (TDPSE) | WAJIB sebelum pengguna eksternal | **BELUM / PERLU KONFIRMASI** | PP 71/2019 Pasal 6 ayat (2): daftar sebelum sistem dipakai pengguna. Lihat [LEGAL_PSE_CHECKLIST.md](LEGAL_PSE_CHECKLIST.md). Keputusan Founder: tunda undangan sampai TDPSE terbit, atau ambil risiko sadar dengan konsultan |
-| G10 | Halaman `/privacy`, `/terms`, `/data-deletion`, `/refund` terbuka tanpa login dan tanggal berlaku diisi | WAJIB | **Sebagian** | Halaman terbuka (K, `proxy.ts` PUBLIC_PATHS). `LEGAL.effectiveDate` masih kosong (`features/legal/legal-meta.ts`); diisi hanya saat Founder menyetujui publikasi |
+| G10 | Halaman `/privacy`, `/terms`, `/data-deletion`, `/refund` terbuka tanpa login dan tanggal berlaku diisi | WAJIB | **Sebagian** | Halaman terbuka (K, `proxy.ts` PUBLIC_PATHS). `LEGAL.effectiveDate` masih kosong (`features/legal/legal-meta.ts`); diisi hanya dengan tanggal teks benar-benar live di produksi (bukan tanggal merge) |
 | G11 | `ADMIN_CENTER_ENABLED` kosong | WAJIB | **PASS di kode (K); env (F)** | Admin Center hanya data DEMO fiktif (`docs/ADMIN_CENTER.md`). Jangan dinyalakan untuk operasi nyata |
 | G12 | Smoke test penuh hijau di produksi (login, onboarding, AI, trial) | WAJIB | **BELUM** | `docs/SMOKE_TEST_CHECKLIST.md`, dikerjakan Founder di HP |
 | G13 | Tidak ada tenant diminta menghubungkan akun Meta/TikTok/X | WAJIB (aturan operasional) | **Aturan** | Status review aplikasi di platform tidak terverifikasi (EXTERNAL BLOCKED bila belum disetujui). Gate S1 sudah menolak tulis anggaran; tetap jangan ambil token pihak ketiga selama soft launch |
@@ -76,7 +76,7 @@ Bila nanti berbayar: ikuti GO_LIVE_PAYMENTS.md dan persetujuan eksplisit; status
 1. Pilih calon tenant, catat di spreadsheet Founder (nama usaha, kontak, tanggal undang, status). Simpan data seminimal mungkin.
 2. Kirim email undangan resmi (email perusahaan) berisi: tautan `/register`, tautan `/terms` dan `/privacy`, batas trial (bagian 3),
    penegasan "iklan tidak ditayangkan otomatis, pembayaran belum aktif", dan alamat dukungan.
-3. Tenant daftar, memverifikasi email, mengisi `/onboarding`. Pastikan kotak setuju Syarat/Privasi dicentang (wajib di form).
+3. Tenant daftar, memverifikasi email, mengisi `/onboarding`. Pastikan kotak penerimaan Syarat & Ketentuan dicentang (wajib di form); Kebijakan Privasi tampil sebagai pemberitahuan terpisah tanpa kotak centang.
 4. Dalam 24 jam Founder cek: tenant muncul (bagian 8), trial 14 hari tercatat, satu penggunaan AI berhasil.
 5. Hari ke-7 dan hari ke-12: email singkat menanyakan kendala, mengingatkan trial berakhir.
 6. Hari ke-14: trial berakhir. Tanyakan keputusan; data tidak dihapus otomatis (lihat bagian 7 bila diminta).
@@ -121,10 +121,10 @@ Status verifikasi: teks dikutip dari [pasal.id](https://pasal.id/peraturan/uu/uu
 resmi peraturan.bpk.go.id tidak terjangkau saat akses). **Cocokkan dengan teks resmi sebelum dipakai.**
 
 **PERLU KONFIRMASI konsultan/otoritas** (jangan diasumsikan):
-- Kapan jam mulai: sejak temuan pertama atau sejak kegagalan "pasti, patut, dan wajar" terbukti (ada pemberitaan sekunder tentang PP 33/2026 yang menyebut ini; belum diverifikasi di teks resmi). **Sikap hati-hati: hitung dari jam temuan.**
+- Kapan jam mulai: sejak temuan pertama atau sejak kegagalan "pasti, patut, dan wajar" terbukti (ada pemberitaan sekunder tentang peraturan pelaksana yang menyebut ini: dasar hukum belum terverifikasi (UNKNOWN)). **Sikap hati-hati: hitung dari jam temuan.**
 - Siapa "lembaga" penerima dan saluran penyampaiannya: pemberitaan sekunder 2026 menyebut lembaga PDP belum terbentuk penuh. Tanyakan ke konsultan/Komdigi sebelum insiden nyata.
 - Kriteria "kegagalan" (kehilangan, terungkap, akses tanpa izin) dan "hal tertentu" untuk pengumuman publik.
-- PP 33/2026 (pelaksana UU PDP): disebut berlaku 16 Januari 2027 oleh sumber sekunder; teks resmi belum terverifikasi.
+- Peraturan pelaksana UU PDP: nomor, tanggal berlaku, dan isi = dasar hukum belum terverifikasi (UNKNOWN); jangan dijadikan acuan.
 
 **Pra-siapkan sekarang (sebelum ada insiden):** draf email pemberitahuan ke tenant (templat di bawah), daftar kontak tenant, dan nama konsultan.
 
@@ -157,7 +157,7 @@ penghapusan manual, bertahap, tanpa janji waktu, dan akun login bersama tidak ot
 4. **Minta Owner memutus koneksi** Meta/TikTok/X sendiri lebih dulu (menghapus token dan mencoba mencabut di platform) dan mencabut izin di pengaturan platform.
 5. **Siapkan rencana penghapusan** oleh Claude di sesi cloud: daftar tabel dengan hitungan baris per tenant (hanya baca), urutan penghapusan menghormati kunci asing, filter `tenant_id` pada setiap perintah, dalam satu transaksi, dengan hitungan sebelum/sesudah. Tidak ada `TRUNCATE`, tidak ada perintah tanpa filter tenant. Tinjau; Founder menyetujui.
 6. **Eksekusi** setelah persetujuan; simpan keluaran hitungan sebagai bukti (tanpa isi data).
-7. **Kolom teks bebas** (konteks log aktivitas `prompter_audit_logs.context`, `prompter_ai_jobs.input_reference`) dapat memuat data pribadi; tabel audit sengaja append-only. Putuskan per kasus: pertahankan dengan alasan tertulis atau anonimkan manual lewat prosedur yang disetujui. Tidak ada alat anonimisasi otomatis (jujur kepada pemohon).
+7. **Kolom teks bebas** (konteks log aktivitas `prompter_audit_logs.context`, `prompter_ai_jobs.input_reference`) dapat memuat data pribadi; tabel audit tidak punya policy UPDATE/DELETE untuk pengguna aplikasi, tetapi bukan tamper-proof (service_role/pemilik DB dapat mengubah; baris ikut terhapus bila tenant dihapus; guard trigger belum ada). Putuskan per kasus: pertahankan dengan alasan tertulis atau anonimkan manual lewat prosedur yang disetujui. Tidak ada alat anonimisasi otomatis (jujur kepada pemohon).
 8. **Cadangan** dapat masih memuat data sampai diganti (sesuai halaman publik); catat tanggal cadangan terlama yang memuat data tersebut (lihat BACKUP_RESTORE.md di PR #116).
 9. **Beri tahu hasil** tertulis: apa dihapus, dianonimkan, dipertahankan beserta alasan, dan batasan (pihak ketiga: penyedia AI, hosting, email).
 10. **Catat** di arsip: tanggal terima, verifikasi, persetujuan, hitungan, tanggal balasan. Jangan simpan data yang dihapus di arsip.
@@ -252,7 +252,7 @@ Prinsip: hanya yang aman dan tidak menyentuh `proxy.ts`, auth, migrasi SQL, bill
 | P1-6 | `/api/health` readiness terpisah (cek database, tanpa detail) dan CSP `report-uri` | rute baru + eksempsi `proxy.ts` | Rute readiness mengembalikan 200/503 tanpa data sensitif; UptimeRobot memakainya | **Butuh persetujuan (`proxy.ts`)** |
 | P1-7 | Fungsi penghapusan data per tenant (hitung dulu, hapus bertransaksi) | migrasi baru | Menghapus hanya tabel `prompter_*` tenant itu; menolak tanpa filter; tidak menyentuh tabel bersama | **Butuh persetujuan (migrasi, proyek bersama)** |
 | P1-8 | Tambah `.eq("tenant_id", ...)` pada lima kueri kredensial service-role | file pada T8 | Kueri dengan tenant lain mengembalikan kosong; tes unit per file | **Butuh persetujuan** (menyentuh area koneksi/oauth) |
-| P1-9 | Perbaiki Privasi/Syarat: nama penyedia pembayaran, tanggal berlaku, pemberitahuan insiden | `app/(legal)/*`, `features/legal/legal-meta.ts` | Teks sesuai fitur nyata; `effectiveDate` diisi saat Founder menyetujui | **Menunggu keputusan Founder (konten hukum)** |
+| P1-9 | Perbaiki Privasi/Syarat: nama penyedia pembayaran, tanggal berlaku, pemberitahuan insiden | `app/(legal)/*`, `features/legal/legal-meta.ts` | Teks sesuai fitur nyata; `effectiveDate` diisi dengan tanggal publikasi production yang sebenarnya | **Menunggu keputusan Founder (konten hukum)** |
 
 Tidak direkomendasikan sekarang: pembatas laju terdistribusi (Redis) dan Admin Center nyata. Keduanya berbiaya/migrasi; tidak perlu untuk 10 tenant.
 
@@ -262,3 +262,12 @@ Dilakukan: dua dokumen ini; batas per IP pada `app/api/demo/start/route.ts` (+ t
 tes drift dokumen (`tests/unit/docs/soft-launch-docs.test.ts`).
 Tidak dilakukan: tidak menyentuh `proxy.ts`, auth/login, migrasi, billing, RLS, env, `netlify.toml`, Netlify/Supabase, produksi; tidak ada tes beban; tidak ada pengajuan hukum; tidak ada panggilan MCP.
 Header baru di `netlify.toml`/`next.config.ts` tidak ditambahkan: `netlify.toml` tidak punya pola header, `next.config.ts` sudah punya header yang dijaga tes, dan CSP `report-uri` butuh rute publik baru (T7, P1-6).
+
+## 12. Pembaruan 2026-11-15 (jalur kritis)
+
+Rincian, urutan merge, dan tanggal paling cepat ada di [audit/SOFT_LAUNCH_CRITICAL_PATH.md](audit/SOFT_LAUNCH_CRITICAL_PATH.md). Ringkas:
+- **Pembayaran live bukan syarat soft-launch.** Izin LPE/PJP belum didaftarkan (fakta Founder); semua tenant tetap gratis. Tanggal pembayaran live: UNKNOWN.
+- **AEO/GEO belum terhubung ke situs** (fakta Founder); tidak menghalangi undangan pribadi, jangan dipromosikan publik dulu.
+- G11: `ADMIN_CENTER_ENABLED` dilaporkan `true` di produksi per 13 Nov; nilai belum diverifikasi dari repo. Founder kosongkan/hapus, lalu catat hasilnya (langkah C6 di FOUNDER_CHECKLIST_HP.md).
+- Temuan kode F1 (trial rekaan bila insert langganan gagal): diperbaiki gagal-tertutup di Draft PR; trial tetap 14 hari, dipaksa DB, tanpa reset.
+

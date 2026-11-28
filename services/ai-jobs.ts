@@ -4,10 +4,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { z } from "zod";
 import { routeStructuredGeneration, isAiRoutingConfigured, AIRoutingNotConfiguredError } from "@/lib/ai/router";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { AIProviderError } from "@/lib/ai/provider";
+import { AIProviderError, type AIErrorCategory } from "@/lib/ai/provider";
 import { estimateCostUsd } from "@/lib/ai/pricing";
 import { TASK_CLASS_BY_JOB_TYPE } from "@/lib/ai/task-classes";
 import { getOrCreateSubscription } from "@/services/billing";
+import { emitAiJobFinished, emitAppError, isTelemetryEnabled } from "@/lib/telemetry";
 import type { AiJobType, Database, Json } from "@/types/database";
 
 interface CreateAiJobIfEntitledRow {
@@ -82,6 +83,99 @@ async function recordEstimatedCost(
       .eq("status", "COMPLETED");
   } catch {
     // Observability only; must never affect the generation result.
+  }
+}
+
+const AI_GENERIC_ERROR_MESSAGE = "AI gagal memproses permintaan. Silakan coba lagi.";
+const AI_UNAVAILABLE_MESSAGE = "Layanan AI sedang tidak tersedia. Silakan coba lagi nanti.";
+
+/**
+ * Text that is safe to show to a tenant AND to store in prompter_ai_jobs.error
+ * (tenants can read their own jobs). Only AIProviderError messages are curated
+ * Indonesian text; anything else (Zod/JSON parse errors, SDK or runtime errors,
+ * which can echo model output, prompt content or internals) is replaced by a
+ * generic message. AUTH/CONFIG are operator problems (bad key / model setup):
+ * their adapter text names environment variables, so tenants get a neutral one.
+ */
+function toUserFacingAiError(err: unknown): { message: string; category: AIErrorCategory } {
+  if (!(err instanceof AIProviderError)) return { message: AI_GENERIC_ERROR_MESSAGE, category: "UNKNOWN" };
+  if (err.category === "AUTH" || err.category === "CONFIG") {
+    return { message: AI_UNAVAILABLE_MESSAGE, category: err.category };
+  }
+  return { message: err.message, category: err.category };
+}
+
+type AiJobPatch = Database["public"]["Tables"]["prompter_ai_jobs"]["Update"];
+
+/**
+ * Closes a PROCESSING job (COMPLETED or FAILED). Tries the caller's client
+ * first and, if that write errors or throws, retries once through the
+ * server-only admin client scoped to tenant + id + PROCESSING, so a transient
+ * DB/session problem cannot leave a paid-for job stuck in PROCESSING. Never
+ * throws; returns whether either write succeeded.
+ */
+async function closeAiJob(
+  supabase: SupabaseClient<Database>,
+  tenantId: string,
+  jobId: string,
+  patch: AiJobPatch,
+): Promise<boolean> {
+  try {
+    const { error } = await supabase.from("prompter_ai_jobs").update(patch).eq("id", jobId);
+    if (!error) return true;
+  } catch {
+    // fall through to the admin retry
+  }
+
+  try {
+    const admin = createAdminClient();
+    if (admin) {
+      const { error } = await admin
+        .from("prompter_ai_jobs")
+        .update(patch)
+        .eq("id", jobId)
+        .eq("tenant_id", tenantId)
+        .eq("status", "PROCESSING");
+      if (!error) return true;
+    }
+  } catch {
+    // reported below
+  }
+
+  console.error("[ai-jobs] could not close job", { jobId, status: patch.status });
+  return false;
+}
+
+/**
+ * Telemetry-only guard. closeAiJob() returns true when no write errored, which
+ * does not prove a row changed (an RLS-filtered or non-matching UPDATE affects
+ * zero rows without an error). Before an event is sent, confirm with a
+ * read-only, tenant-scoped lookup that the job really is in the expected
+ * terminal state. Does nothing (and reads nothing) when telemetry is OFF; a
+ * failed, slow (>1s) or inconclusive read means "do not emit", so telemetry
+ * can under-count but never reports a job state that was not observed. It does
+ * not touch the prompter_ai_jobs ledger or closeAiJob.
+ */
+async function jobObservedClosed(
+  supabase: SupabaseClient<Database>,
+  tenantId: string,
+  jobId: string,
+  expected: "COMPLETED" | "FAILED",
+): Promise<boolean> {
+  if (!isTelemetryEnabled()) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const row = await Promise.race([
+      getAiJobProvenance(supabase, tenantId, jobId),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 1000);
+      }),
+    ]);
+    return row?.status === expected;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -163,7 +257,13 @@ export async function runAiJob<T>(params: RunAiJobParams<T>): Promise<RunAiJobRe
   // Ensures a subscription row exists (lazily starting a new tenant's
   // trial on first access) before the atomic entitlement check below —
   // unchanged from before Batch B9.
-  await getOrCreateSubscription(supabase, tenantId);
+  try {
+    await getOrCreateSubscription(supabase, tenantId);
+  } catch {
+    // Fail closed (F1): no subscription row means no entitlement check and
+    // no AI call. Generic message, no database details.
+    return { ok: false, error: "Gagal memeriksa paket Anda. Silakan coba lagi.", jobId: null };
+  }
 
   // Batch B9 P0-1/P1-2/P2-1 — every AI generation in the app funnels
   // through here, so this is the one place entitlement (trial expiry,
@@ -200,23 +300,21 @@ export async function runAiJob<T>(params: RunAiJobParams<T>): Promise<RunAiJobRe
   }
 
   const jobId = entitlementRow.job_id;
+  const startedAt = Date.now();
 
   try {
     const result = await routeStructuredGeneration(taskClass, schema, { system, prompt });
 
-    await supabase
-      .from("prompter_ai_jobs")
-      .update({
-        status: "COMPLETED",
-        provider: result.provider,
-        model: result.model,
-        tokens_input: result.tokensInput,
-        tokens_output: result.tokensOutput,
-        fallback_provider: result.fallbackUsed ? result.fallbackFrom : null,
-        output_reference: result.data as unknown as Json,
-        completed_at: new Date().toISOString(),
-      })
-      .eq("id", jobId);
+    const closedCompleted = await closeAiJob(supabase, tenantId, jobId, {
+      status: "COMPLETED",
+      provider: result.provider,
+      model: result.model,
+      tokens_input: result.tokensInput,
+      tokens_output: result.tokensOutput,
+      fallback_provider: result.fallbackUsed ? result.fallbackFrom : null,
+      output_reference: result.data as unknown as Json,
+      completed_at: new Date().toISOString(),
+    });
 
     await recordEstimatedCost(
       tenantId,
@@ -226,6 +324,21 @@ export async function runAiJob<T>(params: RunAiJobParams<T>): Promise<RunAiJobRe
       result.tokensInput,
       result.tokensOutput,
     );
+
+    // Telemetry (PostHog Phase 1, default OFF): only when the job row was really
+    // closed (closeAiJob succeeded AND a read-only lookup observes the terminal
+    // status), so a job produces at most one terminal event. Fail-open and
+    // time-bounded; never changes the result or the prompter_ai_jobs ledger.
+    if (closedCompleted && (await jobObservedClosed(supabase, tenantId, jobId, "COMPLETED"))) {
+      await emitAiJobFinished({
+        tenantId,
+        jobId,
+        jobType,
+        status: "completed",
+        model: result.model,
+        durationMs: Date.now() - startedAt,
+      });
+    }
 
     return {
       ok: true,
@@ -247,14 +360,69 @@ export async function runAiJob<T>(params: RunAiJobParams<T>): Promise<RunAiJobRe
       return { ok: false, error: AI_NOT_CONFIGURED_MESSAGE, jobId: null };
     }
 
-    const message = err instanceof Error ? err.message : "AI gagal memproses permintaan.";
-    const category = err instanceof AIProviderError ? err.category : "UNKNOWN";
+    const { message, category } = toUserFacingAiError(err);
+    // Server log only: name + category, never the raw message (may echo model output or prompt content).
+    console.error("[ai-jobs] generation failed", {
+      jobId,
+      jobType,
+      category,
+      name: err instanceof Error ? err.name : typeof err,
+    });
 
-    await supabase
-      .from("prompter_ai_jobs")
-      .update({ status: "FAILED", error: message, error_category: category, completed_at: new Date().toISOString() })
-      .eq("id", jobId);
+    const closedFailed = await closeAiJob(supabase, tenantId, jobId, {
+      status: "FAILED",
+      error: message,
+      error_category: category,
+      completed_at: new Date().toISOString(),
+    });
+
+    // Telemetry (PostHog Phase 1, default OFF). Category and class name only:
+    // never the error message or stack (see lib/telemetry/events.ts).
+    if (closedFailed && (await jobObservedClosed(supabase, tenantId, jobId, "FAILED"))) {
+      // Concurrent, so a slow PostHog costs at most one timeout window (~1s), not two.
+      await Promise.all([
+        emitAiJobFinished({
+          tenantId,
+          jobId,
+          jobType,
+          status: "failed",
+          errorCategory: category,
+          model: null,
+          durationMs: Date.now() - startedAt,
+        }),
+        emitAppError({
+          tenantId,
+          occurrenceId: jobId,
+          surface: "ai_job",
+          errorName: err instanceof Error ? err.name : "UnknownError",
+          errorCategory: category,
+          httpStatus: err instanceof AIProviderError ? err.status : undefined,
+          routeGroup: "ai_jobs",
+        }),
+      ]);
+    }
 
     return { ok: false, error: message, jobId };
   }
+}
+
+/**
+ * Read-only: the recorded provider/model of one AI job, for the "who made this"
+ * label on a result. Filtered by tenant AND id so another tenant's job id can
+ * never be read. Returns null when there is no such row or the read fails, so
+ * callers report the origin as unknown rather than guessing one.
+ */
+export async function getAiJobProvenance(
+  supabase: SupabaseClient<Database>,
+  tenantId: string,
+  jobId: string,
+): Promise<{ status: string; provider: string | null; model: string | null; fallback_provider: string | null } | null> {
+  const { data, error } = await supabase
+    .from("prompter_ai_jobs")
+    .select("status, provider, model, fallback_provider")
+    .eq("id", jobId)
+    .eq("tenant_id", tenantId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data;
 }

@@ -20,6 +20,8 @@ import {
   goalLabel,
 } from "@/lib/utils/format";
 import { RegenerateProposalButton } from "@/features/campaigns/regenerate-button";
+import { ProposalRecoveryCard } from "@/features/campaigns/proposal-recovery-card";
+import { classifyStoredProposal } from "@/lib/campaigns/proposal-recovery";
 import { CampaignCopyEditor } from "@/features/campaigns/copy-editor";
 import { CampaignSubmitProvider, SubmitForApprovalButton } from "@/features/campaigns/submit-button";
 import { ApprovalDecideButtons } from "@/features/approvals/decide-buttons";
@@ -50,9 +52,25 @@ import { recommendPublishTime } from "@/lib/scheduling/recommend-time";
 import { ScheduleForm, type ScheduleRecommendation } from "@/features/content/schedule-form";
 import { QuickReviewSummary } from "@/features/campaigns/quick-review-summary";
 import { DetailDisclosure } from "@/features/campaigns/detail-disclosure";
+import { AiQualityCard, QualityUnavailableCard } from "@/features/campaigns/ai-quality-card";
+import { DraftReadinessBanner } from "@/features/campaigns/draft-readiness-banner";
+import { ChannelInfoChecklist } from "@/features/campaigns/channel-info-checklist";
+import {
+  assessLaunchMedia,
+  buildCampaignReadiness,
+  ownHostsConfigured,
+  resolveDestinationState,
+  type ReadinessQuality,
+} from "@/lib/campaigns/draft-readiness";
+import { evaluateCampaignQuality } from "@/lib/ai/campaign-quality-gate";
+import { buildKnownFacts } from "@/lib/ai/known-facts";
+import { describeAiProvenance } from "@/lib/ai/provenance";
+import { getAiJobProvenance } from "@/services/ai-jobs";
+import { CampaignProposalSchema } from "@/schemas/ai/campaign-proposal";
 import { isQuickReview } from "@/lib/campaigns/review-mode";
 import type { CampaignProposal } from "@/schemas/ai/campaign-proposal";
 import { PurchaseDestinationCard } from "@/features/campaigns/purchase-destination-card";
+import { readStoredDestination, resolveOwnHostsFromEnv } from "@/lib/campaigns/purchase-destination";
 import { RecoverToDraft } from "@/features/campaigns/recover-to-draft";
 import { LaunchReadinessPanel } from "@/features/campaigns/launch-readiness-panel";
 import { evaluateLaunchReadiness, type Read } from "@/lib/campaigns/launch-readiness";
@@ -60,6 +78,9 @@ import { buildInternalPreview } from "@/lib/campaigns/internal-preview";
 import { readSelectionConfirmed } from "@/features/connections/meta-selection-confirmation";
 import { readEmergencyStopStrict } from "@/services/automation-settings";
 import type { Channel, ConnectorPlatform, OptimizationActionType, RiskLevel } from "@/types/database";
+import { CampaignJourney } from "@/features/campaigns/campaign-journey";
+import { EvidenceLabel } from "@/features/campaigns/evidence-label";
+import { BUDGET_MISSING_NOTE, isBudgetMissing } from "@/lib/campaigns/evidence";
 
 export const metadata: Metadata = { title: "Detail Campaign — LINOE" };
 
@@ -171,7 +192,7 @@ export default async function CampaignDetailPage({
 
   const [
     { data: product },
-    { data: channelCampaigns },
+    { data: channelCampaigns, error: channelCampaignsError },
     { data: capabilities },
     { data: connectedAccounts },
     { data: optimizationRecommendation },
@@ -180,7 +201,7 @@ export default async function CampaignDetailPage({
     { data: productMedia },
   ] = await Promise.all([
     campaign.product_id
-      ? supabase.from("prompter_products").select("id, name").eq("id", campaign.product_id).single()
+      ? supabase.from("prompter_products").select("id, name, description, website_url, price, category, currency").eq("id", campaign.product_id).single()
       : Promise.resolve({ data: null }),
     supabase
       .from("prompter_channel_campaigns")
@@ -211,7 +232,7 @@ export default async function CampaignDetailPage({
           .eq("status", "PENDING")
           .maybeSingle()
       : Promise.resolve({ data: null }),
-    supabase.from("prompter_brand_profiles").select("default_timezone").eq("tenant_id", session.tenantId).maybeSingle(),
+    supabase.from("prompter_brand_profiles").select("default_timezone, website_url").eq("tenant_id", session.tenantId).maybeSingle(),
     // Batch B4 — Media Workflow: reuses the product's own media library
     // (Phase 1) rather than a separate campaign-media upload path.
     campaign.product_id
@@ -255,6 +276,15 @@ export default async function CampaignDetailPage({
     (channelCampaigns ?? []).filter((cc) => cc.status === "ACTIVE").map((cc) => cc.channel),
   );
   const hasChannelData = (channelCampaigns ?? []).length > 0;
+
+  // Re-validate the stored purchase destination (never trusted). legacy => unknown (undefined).
+  const ownHosts = resolveOwnHostsFromEnv({
+    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+    META_REDIRECT_URI: process.env.META_REDIRECT_URI,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  });
+  const storedDestination = readStoredDestination(campaign.ai_proposal, ownHosts);
+  const journeyHasDestination = storedDestination.kind === "legacy" ? undefined : storedDestination.kind === "valid";
 
   // Read-only Meta readiness panel. Every source below is a plain read, scoped
   // to the session tenant; none contacts Meta. A failed read becomes
@@ -317,6 +347,7 @@ export default async function CampaignDetailPage({
       now: new Date(),
       connection,
       adAccountConfirmed,
+      purchaseDestination: journeyHasDestination ?? null,
       dailyBudget: campaign.daily_budget,
       currency: campaign.currency,
       approvalPolicy: policyRes.error
@@ -351,9 +382,67 @@ export default async function CampaignDetailPage({
     readinessPanel = <LaunchReadinessPanel readiness={readiness} preview={readinessPreview} />;
   }
 
-  const proposal = campaign.ai_proposal as CampaignProposal | null;
+  // A stored proposal that is not an object (string/array) is unusable: treat it like "no proposal" so the page shows
+  // the recovery card instead of reading fields from it. null/{}/incomplete are explained by the same card.
+  const storedShape = classifyStoredProposal(campaign.ai_proposal);
+  const proposal = storedShape === "MALFORMED" ? null : (campaign.ai_proposal as CampaignProposal | null);
+
+  // Where the strategy came from (recorded job row, tenant-scoped by RLS and by
+  // this filter) and what the rule-based quality gate says about it.
+  const aiJob = campaign.ai_job_id ? await getAiJobProvenance(supabase, session.tenantId, campaign.ai_job_id) : null;
+  const parsedProposal = CampaignProposalSchema.safeParse(campaign.ai_proposal);
+  const aiQuality = parsedProposal.success
+    ? evaluateCampaignQuality(parsedProposal.data, { productName: product?.name, knownFacts: buildKnownFacts(product) })
+    : null;
   const boundCopyAction = updateCampaignCopyAction.bind(null, id);
   const isDraft = campaign.status === "DRAFT";
+
+  // Honest readiness wording, from values already loaded above (no new query).
+  // hasLaunchImage mirrors the Meta launch rule (pickLaunchMedia): the selected
+  // media must exist, otherwise the product needs an IMAGE.
+  const readinessQuality: ReadinessQuality = !campaign.ai_proposal ? "NONE" : aiQuality ? aiQuality.status : "UNKNOWN";
+  const launchMedia = assessLaunchMedia(productMedia, campaign.selected_media_id, {
+    tenantId: session.tenantId,
+    productId: campaign.product_id,
+  });
+  // Legacy (no stored destination) is accepted by launch only with a usable
+  // product/brand landing URL (same pure resolver as the launch preflight).
+  const destination = resolveDestinationState({
+    storedKind: storedDestination.kind,
+    ownHosts,
+    productUrl: product?.website_url,
+    brandUrl: brandProfile?.website_url,
+  });
+  const campaignReadiness = buildCampaignReadiness({
+    status: campaign.status,
+    quality: readinessQuality,
+    destination,
+    hostsConfigured: ownHostsConfigured(ownHosts),
+    channels: campaign.channels,
+    connectedPlatforms,
+    createAdEnabledPlatforms,
+    launchMedia,
+    budgetWriteEnabled: {
+      META: isBudgetWritePlatformEnabled("META"),
+      TIKTOK: isBudgetWritePlatformEnabled("TIKTOK"),
+      X: isBudgetWritePlatformEnabled("X"),
+    },
+    canRegenerate: isDraft,
+    // What the Meta launch refuses on after approval (country, run length, channel split), shown now.
+    launchInputs: {
+      targetCountry: campaign.target_country,
+      durationDays: campaign.duration_days,
+      totalBudget: campaign.total_budget,
+      allocation:
+        channelCampaignsError || !Array.isArray(channelCampaigns)
+          ? "read_failed"
+          : channelCampaigns.map((cc) => ({
+              id: cc.id,
+              channel: cc.channel,
+              budgetPercentage: cc.budget_percentage == null ? null : Number(cc.budget_percentage),
+            })),
+    },
+  });
   // PR-A phase-1 gate: simplified review ONLY for a DRAFT reached from Quick
   // Promote. Every other status/entry keeps the full page unchanged.
   const quickReview = isQuickReview(from, campaign.status, !!proposal);
@@ -411,13 +500,19 @@ export default async function CampaignDetailPage({
         </div>
       </div>
 
+      <CampaignJourney status={campaign.status} hasProposal={!!proposal} hasDestination={journeyHasDestination} />
+
       {banner ? <div className={`rounded-[var(--radius-md)] p-4 text-sm ${bannerClass}`}>{banner.text}</div> : null}
+
+      {campaignReadiness.stage === "AWAITING_APPROVAL" || campaignReadiness.stage === "SCHEDULED" ? (
+        <DraftReadinessBanner readiness={campaignReadiness} />
+      ) : null}
 
       {isAwaitingApproval && session.role === "owner" && pendingApproval ? (
         <Card className="border-brand/30 bg-brand-muted/40">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
             <div>
-              <p className="text-sm font-medium text-foreground">Siap dipromosikan</p>
+              <p className="text-sm font-medium text-foreground">Menunggu keputusan Anda</p>
               <p className="text-xs text-muted-foreground">
                 Anda mengajukan campaign ini sebagai Owner — setujui langsung di sini, atau tinjau lebih
                 lanjut di Approval Center.
@@ -464,6 +559,12 @@ export default async function CampaignDetailPage({
         <RecoverToDraft campaignId={id} />
       ) : null}
 
+      {aiQuality ? (
+        <AiQualityCard provenance={describeAiProvenance(aiJob)} quality={aiQuality} />
+      ) : campaign.ai_proposal ? (
+        <QualityUnavailableCard canRegenerate={isDraft} />
+      ) : null}
+
       {proposal ? (
         <PurchaseDestinationCard
           aiProposal={campaign.ai_proposal}
@@ -471,6 +572,8 @@ export default async function CampaignDetailPage({
           canEdit={isDraft && (session.role === "owner" || session.role === "marketing")}
         />
       ) : null}
+
+      {quickReview && proposal ? <DraftReadinessBanner readiness={campaignReadiness} /> : null}
 
       {quickReview && proposal ? (
         <QuickReviewSummary
@@ -619,6 +722,12 @@ export default async function CampaignDetailPage({
 
       {readinessPanel}
 
+      {campaignReadiness.platforms
+        .filter((p) => p.platform !== "META")
+        .map((p) => (
+          <ChannelInfoChecklist key={p.platform} platform={p} />
+        ))}
+
       {/* Winning Ads Phase 2B: manual ad metrics + verdict. Self-contained and
           read-only toward everything else on this page (no launch, approval,
           Budget Guard or connector data). Renders nothing without an ad channel. */}
@@ -703,16 +812,23 @@ export default async function CampaignDetailPage({
       ) : null}
 
       {!proposal ? (
-        <Card>
-          <CardContent className="p-6 text-sm text-muted-foreground">
-            Belum ada proposal AI untuk campaign ini.
-          </CardContent>
-        </Card>
+        <ProposalRecoveryCard
+          campaignId={id}
+          shape={storedShape === "MALFORMED" ? "MALFORMED" : "MISSING"}
+          role={session.role}
+          status={campaign.status}
+        />
       ) : (
         <>
+          {storedShape === "INCOMPLETE" ? (
+            <ProposalRecoveryCard campaignId={id} shape="INCOMPLETE" role={session.role} status={campaign.status} />
+          ) : null}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0">
-              <CardTitle>Strategi AI</CardTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle>Strategi AI</CardTitle>
+                <EvidenceLabel kind="AI" />
+              </div>
               {isDraft ? <RegenerateProposalButton campaignId={id} /> : null}
             </CardHeader>
             <CardContent className="flex flex-col gap-4 pt-4">
@@ -997,15 +1113,24 @@ export default async function CampaignDetailPage({
 
           <Card>
             <CardHeader>
-              <CardTitle>Rekomendasi Channel LINOE</CardTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle>Rekomendasi Channel LINOE</CardTitle>
+                <EvidenceLabel kind="HEURISTIC" />
+              </div>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 pt-4">
               <p className="text-xs text-muted-foreground">
-                LINOE memilih channel ini untuk campaign Anda berdasarkan produk, tujuan, audiens, dan
-                budget — bukan pembagian rata ke semua channel.
+                LINOE memilih channel ini untuk campaign Anda berdasarkan produk, tujuan, dan audiens
+                {isBudgetMissing(campaign) ? "" : ", serta budget"} — bukan pembagian rata ke semua channel. Ini perkiraan,
+                bukan data performa dari platform.
               </p>
+              {isBudgetMissing(campaign) ? (
+                <p className="text-xs font-medium text-warning" data-testid="budget-missing-note">
+                  {BUDGET_MISSING_NOTE}
+                </p>
+              ) : null}
               <div className="flex flex-col divide-y divide-border rounded-[var(--radius-lg)] border border-border">
-                {proposal.budget_allocation.map((b) => {
+                {(Array.isArray(proposal.budget_allocation) ? proposal.budget_allocation : []).map((b) => {
                   const connectorPlatform = CHANNEL_TO_CONNECTOR[b.channel];
                   const isConnected = connectorPlatform ? connectedPlatforms.has(connectorPlatform) : null;
                   const basisAmount = campaign.daily_budget ?? campaign.total_budget;
@@ -1106,8 +1231,9 @@ export default async function CampaignDetailPage({
                   })}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Campaign siap dijadwalkan. Peluncuran ke channel akan tersedia setelah koneksi channel
-                  aktif.
+                  Waktu ini hanya rencana jadwal. Tidak ada yang terkirim otomatis: campaign belum berjalan,
+                  dan peluncuran ke channel dilakukan manual setelah disetujui, koneksi aktif, dan syarat
+                  peluncuran terpenuhi.
                 </p>
               </CardContent>
             </Card>
@@ -1133,15 +1259,13 @@ export default async function CampaignDetailPage({
       </DetailDisclosure>
 
       {isDraft && !quickReview ? (
-        <Card className="border-brand/30 bg-brand-muted/40">
+        <Card className="border-border">
           <CardContent className="flex flex-col gap-4 p-5 sm:p-6">
-            <div className="flex flex-col gap-1">
-              <p className="text-base font-semibold text-brand">Semua sudah siap 🚀</p>
-              <p className="text-sm text-foreground">
-                Periksa hasil strategi LINOE di atas. Jika sudah sesuai, setujui untuk menyiapkan campaign
-                Anda.
-              </p>
-            </div>
+            <DraftReadinessBanner readiness={campaignReadiness} />
+            <p className="text-sm text-foreground">
+              Periksa hasil strategi LINOE di atas. Mengajukan campaign hanya meminta persetujuan Owner,
+              belum menerbitkan iklan.
+            </p>
             {/* flex-col-reverse: primary CTA (last in DOM) renders on top,
                 full-width, on mobile — same pattern as Quick Promote's own
                 bottom action bar (features/promote/quick-promote-wizard.tsx)

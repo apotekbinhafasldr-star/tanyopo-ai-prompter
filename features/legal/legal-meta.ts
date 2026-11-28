@@ -6,8 +6,8 @@ import { OG_IMAGE } from "@/lib/seo/og";
  * /refund, /data-deletion).
  *
  * Only facts the Founder supplied, or that the code demonstrably does, live
- * here. Do not add retention periods, response-time promises (SLA), certifications or server locations until they are decided and
- * verified.
+ * here. Do not add operational retention periods, response-time promises (SLA), certifications, server locations,
+ * or a formal PDP officer designation until they are decided and verified.
  */
 export const LEGAL = {
   operator: "PT Tanyopo Future Technology",
@@ -16,9 +16,9 @@ export const LEGAL = {
   contactEmail: "tanyopofuturetechnology@gmail.com",
   product: "LINOE by Tanyopo",
   /**
-   * "Berlaku sejak" date. Intentionally unset: set it to the real date on
-   * which the Founder approves publication. While undefined, no effective
-   * date is rendered.
+   * "Berlaku sejak" date. Deliberately left undefined: it must equal the date the text is actually live in
+   * production, not the date of a merge or draft. While undefined, no date is rendered (no false date).
+   * After the Founder-approved production deploy, a one-line change sets the real publication date.
    */
   effectiveDate: undefined as string | undefined,
 } as const;

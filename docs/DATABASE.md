@@ -75,9 +75,18 @@ RLS: same pattern as `prompter_brand_profiles` (tenant `SELECT`/`INSERT`, `owner
 
 ### `prompter_audit_logs`
 
-Append-only. `tenant_id`, `actor_user_id`, `action`, `resource_type`, `resource_id`, `before_data`/`after_data` (JSONB), `context` (JSONB), `created_at`. Indexed on `(tenant_id, created_at desc)` and `(resource_type, resource_id)`.
+Application-level append-only (see the guarantees and limits below). `tenant_id`, `actor_user_id`, `action`, `resource_type`, `resource_id`, `before_data`/`after_data` (JSONB), `context` (JSONB), `created_at`. Indexed on `(tenant_id, created_at desc)` and `(resource_type, resource_id)`.
 
-RLS: tenant members can `SELECT` and `INSERT` (as themselves — `actor_user_id` must be `auth.uid()` or `null`). **No `UPDATE`/`DELETE` policy exists on purpose** — rows are immutable once written.
+RLS: tenant members can `SELECT` and `INSERT` (as themselves — `actor_user_id` must be `auth.uid()` or `null`). **No `UPDATE`/`DELETE` policy exists on purpose**, so app users (`anon`/`authenticated`) cannot change or delete rows through the API.
+
+What this does **not** guarantee (this table is not tamper-proof and must not be described as immutable):
+
+- `service_role` bypasses RLS and can `UPDATE`/`DELETE` rows; the table owner and database superusers can as well.
+- There is **no trigger** that rejects `UPDATE`/`DELETE`/`TRUNCATE` on this table (unlike `finance_audit_logs`, which has one — migration `20261027100000`).
+- Rows are deleted together with their tenant (`tenant_id ... on delete cascade`).
+- `context` is free-form JSONB and may contain personal data; there is no automatic anonymisation tool.
+
+Status: a guard trigger for this table is a separate database package and **has not been done yet**. The comment in the old migration (`20260829080127`) saying "rows are immutable" is historical and inaccurate; migrations are not edited after the fact, so this document is the corrected statement.
 
 ## Phase 1 schema
 
@@ -94,7 +103,7 @@ Migration: `supabase/migrations/20260829092303_prompter_phase1_schema.sql`. Same
 
 ### Storage buckets
 
-Also created in the Phase 1 migration, all public-read (so they can be embedded in ad previews and social posts) with object paths namespaced `{tenant_id}/...` and a `storage.objects` RLS policy restricting writes to the caller's own tenant folder:
+Also created in the Phase 1 migration, all public-read at creation (so they can be embedded in ad previews and social posts; the three reserved ones become private with L1, below) with object paths namespaced `{tenant_id}/...` and a `storage.objects` RLS policy restricting writes to the caller's own tenant folder:
 
 | Bucket | Limit | Status |
 |---|---|---|
@@ -102,6 +111,20 @@ Also created in the Phase 1 migration, all public-read (so they can be embedded 
 | `creative-assets` | 100 MB, image/video | Reserved — Phase 3+ |
 | `brand-assets` | 5 MB, image/svg | Reserved — logo upload, not yet built |
 | `generated-content` | 100 MB, image/video | Reserved — AI-generated creative, not yet built |
+
+#### Paket 2 L1 (storage bucket hardening) — `20261126100000_prompter_storage_bucket_l1.sql`
+
+**Draft, NOT applied to any database** (production needs a separate approval and a new package beside `p0-2`; see `docs/storage-bucket-l1/`). Once applied:
+
+- The three reserved buckets (`creative-assets`, `brand-assets`, `generated-content`) become **private** (`public = false`), and only if they exist, hold **no objects**, and are **proven LINOE's** (size limit and mime list equal the Phase 1 literals, no owner); a same-named bucket that does not match aborts the migration. It runs in one explicit transaction (`begin; ... commit;`) with `lock_timeout` 3s / `statement_timeout` 10s, so run it off-peak; any object aborts the whole migration (Jalur C = quarantine/delete only with a special approval per class and count).
+- The Phase 1 `FOR ALL` policy is replaced by four per-command policies: `SELECT` on the four LINOE buckets (own tenant folder), and `INSERT`/`UPDATE`/`DELETE` **only on `product-media`** (own tenant folder). `UPDATE` on `product-media` is kept deliberately in L1 (the code uses `upsert: false` and no update/move); closing it is L1b/L3.
+- Only policies recognised by name are touched; policies of other products on the shared project are never dropped or changed. File size and mime limits are unchanged (L1b).
+- **Not closed by L1:** a permissive write policy of another party on `storage.objects` that does not mention `bucket_id` still lets tenants write to the reserved buckets. `supabase/tools/storage-bucket-l1/PRECHECK.sql` (Q0) / `POSTCHECK.sql` (P9) detect it. See `docs/storage-bucket-l1/LAPORAN_RISIKO.md`.
+- Rollback: `supabase/rollback/20261126100000_prompter_storage_bucket_l1.down.sql`; steps in `docs/storage-bucket-l1/ROLLBACK.md`. Evidence so far is SANDBOX (throw-away PostgreSQL with a stub `storage` schema), not REAL.
+
+#### Paket 3 (consent evidence and audit guard) — `20261127100000_prompter_consent_audit_guard.sql`
+
+**Draft, NOT applied to any database.** Adds six `prompter_*` tables (consent catalog, consent events, legal-document events, settings, purge runs, audit-guard state) and `fn_prompter_*` functions, and puts a guard on `prompter_audit_logs`: `UPDATE/DELETE/TRUNCATE` are revoked from `anon`, `authenticated` and `service_role`, and `BEFORE UPDATE/DELETE` (row) and `BEFORE TRUNCATE` (statement) triggers reject them. This is **not** an immutability claim: the table owner or a superuser can still disable the trigger or change grants; a tenant delete still cascades (the DELETE guard lets a row go only when its parent tenant row no longer exists). No FK to `auth.users` or `tenants`; those, `user_profiles`, `handle_new_user` and `fn_create_ai_job_if_entitled` are never touched (`tenants` is only read). Retention is a nullable parameter (no number) with operator-only dry-run-first functions. Enforcement flags default OFF. Details, order, rollback and the legal UNKNOWNs: `docs/CONSENT_AUDIT_GUARD.md`. Rollback: `supabase/rollback/20261127100000_prompter_consent_audit_guard.down.sql`.
 
 ## Phase 2 schema
 
@@ -262,3 +285,7 @@ The production ledger (`supabase_migrations.schema_migrations` on the shared pro
 - **Track B (`20260913163600_prompter_track_b_meta_page_picker.sql`) is not applied to production.** It has no ledger entry and keeps its draft version. When it is approved it must be applied through a deliberate, reviewed step, and the file renamed to the version the ledger records.
 - **Do not run `supabase db push` / `supabase migration up` against the shared project.** The migrations before `20260829` belong to UMKMpro AI, are not in this repository, and cannot be replayed from here. A schema built only from this directory needs the UMKMpro identity layer first (`public.tenants`, `public.user_profiles`, `public.fn_current_tenant_id()`, `public.fn_current_role()`, `auth.users`, `storage`, `pg_cron`).
 - `tests/unit/migrations/migration-ledger-reconciliation.test.ts` pins the file names and SQL hashes of the reconciled migrations.
+
+#### Paket 3 revisi (Owner consent + audit PII redaction) — `20261127110000_prompter_consent_owner_audit_redaction.sql`
+
+**Draft, NOT applied to any database; additive on top of `20261127100000` (which is not edited so its package hash stays).** `CONNECT_*` consent is Owner-only and per tenant, validated inside the RPC (`fn_prompter_consent_set` 4-arg, `fn_prompter_consent_check_tenant`); `fn_prompter_record_signup_legal` accepts a NULL privacy version (DELIVERED only when the form sent the exact version); `prompter_consent_events.text_sha256`; and a narrow operator-only path (no GRANT, dry-run required, allowlist, count-only audit entries, nonce-gated guard) to redact PII keys in `prompter_audit_logs.before_data/after_data/context`, plus a read-only canary scan (prerequisite for Paket 4b-2). It only reads `user_profiles`/`tenants` and never touches finance/ledger/security audits, Emergency Stop, `budget_policies`, `automation_settings`, `auth.users` or other products' triggers. Details: `docs/CONSENT_AUDIT_GUARD.md` section 8. Rollback (run before the first one): `supabase/rollback/20261127110000_prompter_consent_owner_audit_redaction.down.sql`.

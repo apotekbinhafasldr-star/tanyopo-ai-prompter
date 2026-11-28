@@ -9,6 +9,8 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import {
   checkLoginThrottle,
   getAuthClientBucket,
+  consumeForgotPasswordThrottle,
+  FORGOT_THROTTLED_MESSAGE,
   LOGIN_THROTTLED_MESSAGE,
   recordLoginFailure,
   resetLoginThrottle,
@@ -17,6 +19,14 @@ import { isExistingAccountSignUp } from "@/lib/auth/existing-account";
 import { isUncertainSignupOutcome, mapSignupError, UNCERTAIN_SIGNUP_MESSAGE } from "@/lib/auth/signup-error";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { isEmailOtpEnabled } from "@/lib/auth/email-otp";
+import { mapLoginError } from "@/lib/auth/login-error";
+import { recordSignupLegal } from "@/lib/consent/signup-legal";
+import { PRIVACY_NOTICE_VERSION } from "@/features/legal/legal-versions";
+import {
+  RESEND_CONFIRMATION_COOLDOWN_SECONDS,
+  RESEND_CONFIRMATION_HOURLY_LIMIT,
+  UNCONFIRMED_RESEND_MESSAGES,
+} from "@/lib/auth/confirm-notice";
 
 /**
  * Best-effort brake on trial-farming (repeated signups to get fresh
@@ -72,6 +82,34 @@ function keptValues(formData: FormData): RegisterKeptValues {
   return { nama: keptField(formData, "nama"), namaUsaha: keptField(formData, "namaUsaha"), email: keptField(formData, "email") };
 }
 
+/**
+ * Re-sends the signup confirmation link. Called ONLY from loginAction after Supabase answered `email_not_confirmed`
+ * (returned only for a correct password), so it is never reachable without proof of the account's password and there is
+ * no anonymous resend endpoint. Bounded per address (1/min and 5/hour, in-memory per server instance: best effort, not
+ * a global limit); counters are only created after that proof. "sent" is reported only when Supabase accepted the
+ * request; every other outcome is "wait" or "uncertain".
+ */
+async function resendAfterVerifiedPassword(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  email: string,
+): Promise<string> {
+  const address = email.toLowerCase();
+  if (
+    !checkRateLimit(`confirm-resend-cooldown:${address}`, 1, RESEND_CONFIRMATION_COOLDOWN_SECONDS * 1000).allowed ||
+    !checkRateLimit(`confirm-resend-hour:${address}`, RESEND_CONFIRMATION_HOURLY_LIMIT, 60 * 60 * 1000).allowed
+  ) {
+    return UNCONFIRMED_RESEND_MESSAGES.wait;
+  }
+  try {
+    const { error } = await supabase.auth.resend({ type: "signup", email: address });
+    if (!error) return UNCONFIRMED_RESEND_MESSAGES.sent;
+    if (error.status === 429 || error.code?.includes("rate_limit")) return UNCONFIRMED_RESEND_MESSAGES.wait;
+    return UNCONFIRMED_RESEND_MESSAGES.uncertain;
+  } catch {
+    return UNCONFIRMED_RESEND_MESSAGES.uncertain;
+  }
+}
+
 export async function loginAction(
   _prevState: AuthActionState,
   formData: FormData,
@@ -93,16 +131,24 @@ export async function loginAction(
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signInWithPassword(parsed.data);
+  let signInError: Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>["error"] = null;
+  try {
+    ({ error: signInError } = await supabase.auth.signInWithPassword(parsed.data));
+  } catch {
+    return { error: "Gagal masuk. Silakan coba lagi." };
+  }
 
-  if (error) {
-    if (error.status === 400) recordLoginFailure(bucket, parsed.data.email);
-    return {
-      error:
-        error.status === 400
-          ? "Email atau kata sandi salah."
-          : "Gagal masuk. Silakan coba lagi.",
-    };
+  if (signInError) {
+    const mapped = mapLoginError(signInError);
+    if (mapped.unconfirmed) {
+      // Correct password, address not confirmed: NOT a failed guess. It clears the IP+email bucket like a success (the
+      // IP-only bucket is kept) and is the only case that re-sends the link (code-based, never message text).
+      resetLoginThrottle(bucket, parsed.data.email);
+      return { error: null, info: await resendAfterVerifiedPassword(supabase, parsed.data.email) };
+    }
+    // Only a rejected credential (HTTP 400) counts; a 5xx/429 from Supabase Auth says nothing about the guess.
+    if (signInError.status === 400) recordLoginFailure(bucket, parsed.data.email);
+    return { error: mapped.message };
   }
 
   resetLoginThrottle(bucket, parsed.data.email);
@@ -227,6 +273,19 @@ export async function registerAction(
     return { error: mapSignupError(error), values };
   }
 
+  // Paket 3: catat penerimaan Terms (versi + waktu server) dan penyampaian Privacy Notice sebagai dua catatan TERPISAH. Keduanya BUKAN
+  // persetujuan PDP. Hanya untuk akun BARU (jalur akun lama dan hasil tidak pasti sudah kembali di atas). Fail-open: kegagalan tidak
+  // pernah memblokir pendaftaran (hanya log tanpa data pribadi). Tidak menambah kunci ke options.data milik handle_new_user.
+  const newUserId = data?.user?.id;
+  if (typeof newUserId === "string" && newUserId.length > 0) {
+    try {
+      // DELIVERED hanya bila formulir mengirim versi Privacy Notice yang SAMA PERSIS dengan versi terbit (string "1"; bukan "01", " 1", "1.0").
+      await recordSignupLegal(newUserId, { privacyNoticeDelivered: formData.get("privacyNoticeVersion") === String(PRIVACY_NOTICE_VERSION) });
+    } catch {
+      // fail-open: pencatat tidak pernah boleh menggagalkan pendaftaran
+    }
+  }
+
   // If the project requires email confirmation, signUp succeeds but no
   // session is issued yet — there's nothing to redirect into.
   if (!data.session) {
@@ -262,6 +321,11 @@ export async function forgotPasswordAction(
 
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Data tidak valid" };
+  }
+
+  // Brake on reset-mail flooding: per IP+email and per IP, before Supabase is called. Same answer for any address.
+  if (!consumeForgotPasswordThrottle(getAuthClientBucket(await headers()), parsed.data.email)) {
+    return { error: FORGOT_THROTTLED_MESSAGE };
   }
 
   const supabase = await createClient();

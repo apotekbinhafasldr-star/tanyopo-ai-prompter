@@ -288,6 +288,88 @@ jobs:
           grep -E '^(FAIL|SOME|REFUSED)|ERROR' "$RUNNER_TEMP/p02.txt" | head -20 | sed 's/^/::error::/' || true
           grep -q '^ALL PASSED' "$RUNNER_TEMP/p02.txt"
 
+  # Paket 2 L1 (storage bucket hardening) on PostgreSQL 17, synthetic data and a STUB storage schema only (SANDBOX evidence, not the real
+  # Supabase storage). Proves: reserved buckets turn private only when empty (otherwise the migration aborts and changes nothing), writes are
+  # limited to product-media in the tenant's own folder, other products' policies are untouched (and the unclosed cross-bucket risk is
+  # detected by PRECHECK/POSTCHECK), idempotency, and that the down script restores Phase 1 exactly. Never applies anything to Supabase.
+  storage-bucket-l1-sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: linoe_ci
+          POSTGRES_PASSWORD: linoe_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U linoe_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: linoe_ci
+      PGPASSWORD: linoe_ci_password
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: Storage bucket L1 SQL tests (PostgreSQL 17 required)
+        env:
+          REQUIRE_PG_MAJOR: "17"
+        run: |
+          set -o pipefail
+          bash supabase/tests/storage-bucket-l1/run-local.sh 2>&1 | tee "$RUNNER_TEMP/l1.txt" || true
+          # surface failures as annotations (job logs are not always downloadable)
+          grep -E '^(FAIL|SOME|REFUSED)|ERROR' "$RUNNER_TEMP/l1.txt" | head -20 | sed 's/^/::error::/' || true
+          grep -q '^ALL PASSED' "$RUNNER_TEMP/l1.txt"
+
+  # Paket 3 (Consent & Audit Guard): migrasi + rollback pada PostgreSQL 17 SEMENTARA (data sintetis, skema Supabase = stub, bukan REAL).
+  # Membuktikan idempotensi, rollback memulihkan hak persis, guard audit menolak UPDATE/DELETE/TRUNCATE (hak dan trigger), cascade hapus tenant
+  # tetap berjalan, RLS lintas pengguna, purge dry-run tanpa PII, parameter retensi NULL = NOT_APPROVED, dan tidak ada efek ke auth.users/tenants.
+  # Tidak pernah menerapkan apa pun ke Supabase.
+  consent-audit-guard-sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: linoe_ci
+          POSTGRES_PASSWORD: linoe_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U linoe_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: linoe_ci
+      PGPASSWORD: linoe_ci_password
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+
+      - name: Consent and audit guard SQL tests (PostgreSQL 17 required)
+        env:
+          REQUIRE_PG_MAJOR: "17"
+        run: |
+          set -o pipefail
+          bash supabase/tests/consent-audit-guard/run-local.sh 2>&1 | tee "$RUNNER_TEMP/p3.txt" || true
+          # surface failures as annotations (job logs are not always downloadable)
+          grep -E '^(FAIL|SOME|REFUSED)|ERROR' "$RUNNER_TEMP/p3.txt" | head -20 | sed 's/^/::error::/' || true
+          grep -q '^ALL PASSED' "$RUNNER_TEMP/p3.txt"
+
   billing-b4-sql:
     runs-on: ubuntu-latest
     services:
@@ -578,8 +660,22 @@ jobs:
           grep -q '^ALL FINANCE CHAIN CHECKS PASSED' "$RUNNER_TEMP/chain.txt"
           if grep -q '^FAIL' "$RUNNER_TEMP/chain.txt"; then exit 1; fi
 
+  # Tool/package separation: a pull request that changes the production-migration tools, workflow, manifest or CODEOWNERS must not also change
+  # package files (SQL packages, migrations, rollbacks). Pull requests only; no secret; stdlib python.
+  prod-pipeline-separation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tool/package separation
+        run: python3 supabase/prod-packages/tools/check_separation.py --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+
   # Production-migration automation: unit tests of the runner/approval checker and a full REHEARSAL of the P0-2 package
   # (A -> B -> C -> D -> F, STOP paths, rollback, tamper cases, catalog diff) on a throw-away postgres:17 with synthetic data.
+  # Pipeline v2 (PR-1) extends it with a SYNTHETIC fixture package (L1/Paket 3 patterns, shape N) on a stub storage schema and non-superuser
+  # roles: allow-list, out-of-allow-list STOP, atomicity, idempotence, rollback + G, ledger check, R1 privilege probes, log without names. SANDBOX evidence only.
   # No secret, no Supabase connection: the rehearsal script refuses non-local hosts and any credential variable.
   prod-migration-rehearsal:
     runs-on: ubuntu-latest

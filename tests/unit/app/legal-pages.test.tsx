@@ -23,6 +23,7 @@ import { LegalHeader } from "@/features/legal/legal-header";
 import LegalLayout from "@/app/(legal)/layout";
 import DemoLayout from "@/app/demo/layout";
 import { LEGAL } from "@/features/legal/legal-meta";
+import { PRIVACY_NOTICE_VERSION } from "@/features/legal/legal-versions";
 import { PLAN_TIERS } from "@/lib/billing/plans";
 
 afterEach(() => cleanup());
@@ -188,23 +189,106 @@ describe("legal links", () => {
     }
   });
 
-  it("the registration form has an unchecked, required consent checkbox with Terms/Privacy links", () => {
+  it("the registration form has ONE unchecked, required checkbox that accepts the Terms only (Privacy is a separate notice)", () => {
     render(<RegisterForm />);
     const boxes = screen.getAllByRole("checkbox");
     expect(boxes).toHaveLength(1);
     const box = boxes[0] as HTMLInputElement;
     expect(box.name).toBe("acceptLegal");
+    expect(box.id).toBe("acceptLegal");
     expect(box.checked).toBe(false);
     expect(box.required).toBe(true);
-    // Label is associated with the checkbox and carries the legal links.
+    // Label: exact text, links to /terms only, never to /privacy, no privacy / PDP wording.
     const label = document.querySelector('label[for="acceptLegal"]')!;
     expect(label).not.toBeNull();
-    expect(label.querySelector('a[href="/terms"]')).not.toBeNull();
-    expect(label.querySelector('a[href="/privacy"]')).not.toBeNull();
+    expect(label.textContent).toBe("Saya telah membaca dan menyetujui Syarat & Ketentuan.");
+    const termsLink = label.querySelector('a[href="/terms"]')!;
+    expect(termsLink).not.toBeNull();
+    expect(termsLink.getAttribute("target")).toBe("_blank");
+    expect(termsLink.getAttribute("rel") ?? "").toMatch(/noopener/);
+    expect(label.querySelector('a[href="/privacy"]')).toBeNull();
+    expect(label.querySelectorAll("a")).toHaveLength(1);
+    expect(label.textContent).not.toMatch(/privasi|privacy|PDP|data pribadi|pelindungan/i);
+    expect(box.getAttribute("aria-describedby") ?? "").not.toContain("pemberitahuan-privasi");
     for (const href of ["/privacy", "/terms", "/data-deletion"]) {
       expect(document.querySelector(`a[href="${href}"]`)).not.toBeNull();
     }
     expect(screen.getByRole("button", { name: /Daftar Gratis/ })).toBeInTheDocument();
+  });
+
+  it("the Privacy Notice is a separate labelled block between the checkbox and the submit button, with no control and no acceptance wording", () => {
+    render(<RegisterForm />);
+    const box = document.getElementById("acceptLegal")!;
+    const label = document.querySelector('label[for="acceptLegal"]')!;
+    const notice = document.getElementById("pemberitahuan-privasi")!;
+    expect(notice).not.toBeNull();
+    // Labelled region (accessible name from its own heading), outside the label and the checkbox row.
+    expect(screen.getByRole("region", { name: "Pemberitahuan privasi" })).toBe(notice);
+    expect(label.contains(notice)).toBe(false);
+    expect(box.parentElement!.contains(notice)).toBe(false);
+    // Exactly one /privacy link inside the block, opening safely in a new tab.
+    const links = notice.querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    const link = notice.querySelector('a[href="/privacy"]')!;
+    expect(link).not.toBeNull();
+    expect(link.textContent).toBe("Baca Kebijakan Privasi");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel") ?? "").toMatch(/noopener/);
+    // 44px touch target on the link (min-h-11).
+    expect(link.className).toMatch(/\bmin-h-11\b/);
+    // No second control; no acceptance / permission / PDP wording; no reference to the (flagged-off) settings panel.
+    expect(notice.querySelectorAll("input,button,select,textarea")).toHaveLength(0);
+    expect(notice.textContent).not.toMatch(/menyetuj|setuju|persetujuan|izin|mengizinkan|bersedia|PDP|Pengaturan|disampaikan|dicatat|bukti|menerima|terima|sepakat|mengakui|agree|accept|consent|konsen|konfirmasi|dengan\s+(mendaftar|melanjutkan)/i);
+    // Shows the current notice version, from the single source constant.
+    expect(Number.isInteger(PRIVACY_NOTICE_VERSION) && PRIVACY_NOTICE_VERSION >= 1).toBe(true);
+    expect(notice.textContent).toContain(`Versi pemberitahuan: ${PRIVACY_NOTICE_VERSION}`);
+    // DOM order: checkbox < notice < submit button.
+    const btn = screen.getByRole("button", { name: /Daftar Gratis/ });
+    expect(box.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the form posts the current notice version as a hidden field (same constant the server compares against)", () => {
+    const { container } = render(<RegisterForm />);
+    const hidden = container.querySelectorAll('input[name="privacyNoticeVersion"]');
+    expect(hidden).toHaveLength(1);
+    const input = hidden[0] as HTMLInputElement;
+    expect(input.type).toBe("hidden");
+    expect(input.value).toBe(String(PRIVACY_NOTICE_VERSION));
+    // Not part of the notice block (which holds no input) and not the checkbox.
+    expect(document.getElementById("pemberitahuan-privasi")!.contains(input)).toBe(false);
+    expect(input.id).not.toBe("acceptLegal");
+    expect(container.querySelectorAll('input[name="acceptLegal"]')).toHaveLength(1);
+  });
+
+  it("the notice title is a semantic heading that names the region", () => {
+    render(<RegisterForm />);
+    const notice = document.getElementById("pemberitahuan-privasi")!;
+    const heading = screen.getByRole("heading", { name: "Pemberitahuan privasi" });
+    expect(notice.contains(heading)).toBe(true);
+    expect(notice.getAttribute("aria-labelledby")).toBe(heading.id);
+  });
+
+  it("no whole legal page equates the Privacy Policy with an acceptance (Terms accepted, Privacy only a notice)", () => {
+    const banned = [
+      /(menyetujui|menyetujuinya|menerima|setuju|sepakat|mengakui)[^.]{0,80}(Kebijakan Privasi|Privacy)/i,
+      /(Kebijakan Privasi|Privacy)[^.]{0,80}(menyetuj|menerima|setuju|sepakat|mengakui)/i,
+    ];
+    for (const Page of [TermsPage, PrivacyPage]) {
+      const text = pageText(Page);
+      for (const re of banned) expect(text).not.toMatch(re);
+      cleanup();
+    }
+  });
+
+  it("/terms section 1 accepts the Terms only and does not equate the Privacy Policy with acceptance", () => {
+    render(<TermsPage />);
+    const section = document.getElementById("penerimaan")!;
+    const text = section.textContent ?? "";
+    expect(text).toMatch(/Anda menyetujui Syarat ini\./);
+    expect(text).not.toMatch(/menyetujui[^.]*(Privasi|Privacy)/i);
+    expect(text).not.toMatch(/Syarat ini dan\s+Kebijakan Privasi/);
+    expect(section.querySelector('a[href="/privacy"]')).not.toBeNull();
   });
 
   it("the demo banner layout links to all four legal pages", () => {
@@ -289,13 +373,39 @@ describe("legal layout (scoped header, landing untouched)", () => {
 describe("remediation guards", () => {
   const ALL = [PrivacyPage, TermsPage, DataDeletionPage];
 
-  it("publishes no effective date until the Founder confirms one", () => {
+  it("shows no effective date until the text is actually live in production (no false date)", () => {
     expect(LEGAL.effectiveDate).toBeUndefined();
     for (const Page of ALL) {
       const text = pageText(Page);
       expect(text).not.toMatch(/Berlaku sejak/);
       expect(text).not.toMatch(/(Januari|Februari|Maret|April|Mei|Juni|Juli|Agustus|September|Oktober|November|Desember)\s+\d{4}|\d{1,2}\/\d{1,2}\/\d{4}/i);
     }
+  });
+
+  it("privacy states cross-border processing without claiming a server location or legal compliance, and no PostHog", () => {
+    const text = pageText(PrivacyPage).replace(/\s+/g, " ");
+    expect(text).toMatch(/di luar wilayah Indonesia/);
+    expect(text).toMatch(/menunggu tinjauan hukum/);
+    expect(text).toMatch(/dalam peninjauan/);
+    // New in Paket 1: reliance on provider processing terms is stated without a validated-compliance claim.
+    expect(text).toMatch(/bergantung pada ketentuan pemrosesan masing-masing penyedia/);
+    expect(text).not.toMatch(/Pasal\s+(53|56)/i);
+    expect(text).not.toMatch(/PostHog/i);
+    expect(text).not.toMatch(/(server|data center|pusat data)\s+(di|berlokasi)\s+(Indonesia|Singapura|Amerika|Eropa|Jerman)/i);
+    expect(text).not.toMatch(/(sesuai|patuh|memenuhi)\s+UU\s+PDP|GDPR/i);
+  });
+
+  it("privacy lists exactly the X scopes the code requests (no ads scopes)", () => {
+    const src = readFileSync("lib/connectors/x-api-client.ts", "utf8");
+    const decl = src.match(/X_PUBLISH_SCOPES\s*=\s*\[([^\]]*)\]/);
+    expect(decl).not.toBeNull();
+    const scopes = Array.from(decl![1].matchAll(/"([^"]+)"/g)).map((m) => m[1]);
+    expect(scopes.length).toBeGreaterThan(0);
+    const { container } = render(<PrivacyPage />);
+    const codes = Array.from(container.querySelectorAll("code")).map((c) => c.textContent);
+    for (const sc of scopes) expect(codes, sc).toContain(sc);
+    expect(codes.filter((c) => /^(tweet|users|media|offline|ads)[._]/.test(c ?? "") && c !== "ads_management" && c !== "ads_read")).toHaveLength(scopes.length);
+    expect(pageText(PrivacyPage)).not.toMatch(/ads\.(read|write)/);
   });
 
   it("shows the Founder-approved location", () => {
@@ -361,6 +471,88 @@ describe("remediation guards", () => {
     expect(hero).not.toContain("sebelum tayang");
     // The hero image alt text must not claim automatic campaign execution either.
     expect(hero).not.toContain("menjalankan campaign");
+  });
+});
+
+describe("Paket 1 honesty guards (privacy and data deletion)", () => {
+  const BOTH = [PrivacyPage, DataDeletionPage];
+  const ALL3 = [PrivacyPage, TermsPage, DataDeletionPage];
+
+  it("retention: financial/tax records follow the legal duty; other retention is stated as not yet set", () => {
+    const text = pageText(PrivacyPage).replace(/\s+/g, " ");
+    expect(text).toMatch(/disimpan sesuai kewajiban hukum yang berlaku\./);
+    expect(text).toMatch(/belum menetapkan jangka retensi tetap untuk data operasional lain/);
+    expect(text).toMatch(/sebelum LINOE dibuka bagi tenant eksternal/);
+    expect(text).toMatch(/dilakukan secara manual/);
+    expect(text).toMatch(/cadangan itu dapat masih memuat data yang sudah dihapus/);
+    expect(pageText(DataDeletionPage)).toMatch(/Dokumen keuangan dipertahankan sesuai kewajiban hukum\./);
+    for (const Page of BOTH) {
+      expect(pageText(Page)).not.toMatch(/Pasal\s+\d+|UU\s*(No\.?\s*)?8\/1997/i);
+      // The legal basis for a specific retention period is not verified for publication: no year counts on public pages.
+      expect(pageText(Page)).not.toMatch(/\d+\s*(\(\w+\)\s*)?tahun/i);
+    }
+  });
+
+  it("does not claim that acceptance of the Terms or consent is recorded or kept as evidence", () => {
+    for (const Page of ALL3) {
+      const text = pageText(Page).replace(/\s+/g, " ");
+      expect(text).not.toMatch(/bukti\s+(persetujuan|penerimaan)/i);
+      expect(text).not.toMatch(/(merekam|mencatat|menyimpan|dicatat|direkam)\s+(penerimaan|persetujuan)/i);
+    }
+  });
+
+  it("PDP contact: no designation is announced before the SK is signed; no independence claim, no formal officer title, same contact email", () => {
+    for (const Page of BOTH) {
+      const text = pageText(Page).replace(/\s+/g, " ");
+      expect(text).not.toMatch(/Penanggung Jawab/i);
+      expect(text).not.toMatch(/Kami menunjuk/i);
+      expect(text).not.toMatch(/independen/i);
+      expect(text).not.toMatch(/Pejabat\s+(Pelindungan|Perlindungan)\s+Data/i);
+      expect(text).not.toMatch(/Data Protection Officer|\bDPO\b/i);
+      expect(text).not.toMatch(/privacy@|dpo@|pdp@/i);
+    }
+    expect(pageText(PrivacyPage)).toMatch(/Narahubung Pelindungan Data Pribadi/);
+    expect(pageText(PrivacyPage)).toMatch(/belum memuat penunjukan\s+narahubung khusus/);
+  });
+
+  it("privacy does not claim the X connection is currently available", () => {
+    const text = pageText(PrivacyPage).replace(/\s+/g, " ");
+    expect(text).toMatch(/Koneksi X belum tersedia bagi pengguna/);
+    expect(text).not.toMatch(/Izin yang kami minta saat ini:[^.]*\bX\s*\(/);
+  });
+
+  it("no immutability, SLA or time-bound promise anywhere on the three pages", () => {
+    for (const Page of ALL3) {
+      const text = pageText(Page);
+      expect(text).not.toMatch(/immutable|tidak dapat diubah/i);
+      expect(text).not.toMatch(/\b3\s*x\s*24\b/i);
+    }
+    // The terms page may say it sets no service level (SLA); privacy and deletion must not mention one at all.
+    for (const Page of BOTH) {
+      expect(pageText(Page)).not.toMatch(/\bSLA\b/i);
+      expect(pageText(Page)).not.toMatch(/\b\d+\s*(x\s*24\s*)?(jam|hari|minggu)\b/i);
+      expect(pageText(Page)).not.toMatch(/(segera|secepatnya|paling lambat|selambat-lambatnya)\s+(dalam|dalam waktu|\d)/i);
+    }
+  });
+
+  it("no self-service export or automatic deletion/anonymisation claim", () => {
+    for (const Page of BOTH) {
+      const text = pageText(Page);
+      expect(text).not.toMatch(/(dapat|bisa)\s+(mengekspor|mengunduh|mengunduh salinan)|unduh (data|salinan) Anda/i);
+      expect(text).not.toMatch(/otomatis\s+(dihapus|dianonimkan|dihapuskan)|dihapus\s+secara\s+otomatis/i);
+      expect(text).not.toMatch(/hapus akun (sendiri|mandiri)|klik tombol hapus/i);
+    }
+    expect(pageText(PrivacyPage)).toMatch(/belum menyediakan ekspor data mandiri/);
+    expect(pageText(DataDeletionPage)).toMatch(/belum menyediakan tombol hapus akun otomatis/);
+  });
+
+  it("no certification, blanket-encryption or absolute security claim; token encryption stays stated", () => {
+    const text = pageText(PrivacyPage);
+    expect(text).not.toMatch(/sertifi|terakreditasi|pentest|penetration/i);
+    expect(text).not.toMatch(/(semua|seluruh)\s+data\s+(Anda\s+)?(dienkripsi|terenkripsi)|TLS\s*1\.\d|enkripsi\s+(penuh|tingkat)/i);
+    expect(text).not.toMatch(/\bAES\b/);
+    expect(text).not.toMatch(/\b(aman sepenuhnya|100\s*%\s*aman)\b/i);
+    expect(text).toMatch(/token akses \(disimpan dalam bentuk terenkripsi\)/);
   });
 });
 
