@@ -26,6 +26,8 @@ function form(fields: Record<string, string | string[]>): FormData {
   const fd = new FormData();
   fd.set("productId", PRODUCT);
   fd.set("objective", "INCREASE_SALES");
+  // Form asli selalu mengirim kolom teks (kosong bila tidak diisi); FormData.get() atas kolom absen = null dan ditolak skema.
+  for (const k of ["targetCountry", "targetRegion", "targetCity", "audienceNotes", "startDate"]) fd.set(k, "");
   for (const [k, v] of Object.entries(fields)) {
     if (Array.isArray(v)) v.forEach((x) => fd.append(k, x));
     else fd.set(k, v);
