@@ -415,14 +415,6 @@
   ],
   "demo_analytics": [
    {
-    "key": "viewport",
-    "reason": "Konten melebihi lebar 360px (overflow horizontal); ada di main 4fef872, belum diperbaiki."
-   },
-   {
-    "key": "overflowX",
-    "reason": "Konten melebihi lebar 360px (overflow horizontal); ada di main 4fef872, belum diperbaiki."
-   },
-   {
     "key": "target<44:a:Kebijakan Privasi",
     "reason": "Target ketuk di bawah 44px terukur di Chromium 360px; ada di main 4fef872, belum diperbaiki (tindak lanjut U4)."
    },
@@ -688,10 +680,6 @@
    },
    {
     "key": "axe:color-contrast:.bg-black\\/5 > p:nth-child(3)",
-    "reason": "Kontras teks di bawah 4,5:1 (audit A-6); elemen ini ada di main 4fef872, belum diperbaiki."
-   },
-   {
-    "key": "axe:color-contrast:.px-2",
     "reason": "Kontras teks di bawah 4,5:1 (audit A-6); elemen ini ada di main 4fef872, belum diperbaiki."
    },
    {
