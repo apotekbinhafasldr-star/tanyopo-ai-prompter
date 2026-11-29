@@ -236,8 +236,10 @@ export function buildOneClickWorld(options: WorldOptions = {}) {
     transformInsert: {
       // The approvals guard trigger stamps the copy snapshot it verified (context.copy_snapshot.source = "db"); the mock mirrors only that.
       prompter_approvals: (row) => {
+        // ...and sets guard_version = 2, overwriting whatever the client sent.
         const ctx = row.context as { copy_snapshot?: Record<string, unknown> } | null | undefined;
-        return ctx?.copy_snapshot ? { ...row, context: { ...ctx, copy_snapshot: { ...ctx.copy_snapshot, source: "db" } } } : row;
+        const stamped = ctx?.copy_snapshot ? { ...row, context: { ...ctx, copy_snapshot: { ...ctx.copy_snapshot, source: "db" } } } : row;
+        return { ...stamped, guard_version: 2 };
       },
     },
     insertDefaults: {

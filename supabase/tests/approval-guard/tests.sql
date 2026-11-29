@@ -67,13 +67,13 @@ create function seed(p_camp uuid, p_status text) returns uuid language plpgsql a
 declare v uuid := gen_random_uuid();
 begin
   perform set_config('session_replication_role', 'replica', true);   -- FIXTURE ONLY: superuser skips the guard to build rows in a final state
-  insert into public.prompter_approvals(id, tenant_id, approval_type, status, resource_type, resource_id, decided_by, decided_at, context)
+  insert into public.prompter_approvals(id, tenant_id, approval_type, status, resource_type, resource_id, decided_by, decided_at, context, guard_version)
   values (v, 'a0000000-0000-4000-8000-00000000000a', 'CAMPAIGN_LAUNCH', p_status, 'prompter_master_campaigns', p_camp,
           case when p_status in ('APPROVED','REJECTED') then 'a1000000-0000-4000-8000-0000000000a1'::uuid end,
           case when p_status in ('APPROVED','REJECTED') then now() end,
           jsonb_build_object('copy_snapshot', jsonb_build_object('version', 2, 'algorithm', 'sha256-netstring',
             'hash', public.prompter_copy_fingerprint_v2((select ai_proposal from public.prompter_master_campaigns where id = p_camp)), 'source', 'db'),
-            'daily_budget', 50000, 'total_budget', 500000, 'destination_snapshot', public.prompter_approval_destination_snapshot((select ai_proposal from public.prompter_master_campaigns where id = p_camp), null)));
+            'daily_budget', 50000, 'total_budget', 500000, 'destination_snapshot', public.prompter_approval_destination_snapshot((select ai_proposal from public.prompter_master_campaigns where id = p_camp), null)), 2);
   perform set_config('session_replication_role', 'origin', true);
   return v;
 end $$;
@@ -413,6 +413,31 @@ begin
   r := as_user(ma, format('delete from public.prompter_approvals where resource_id = %L and status = %L', c, 'PENDING'))
     || '|' || as_user(ma, format('delete from public.prompter_approvals where resource_id = %L and status = %L', c, 'PENDING'));
   perform chk('L9 submit rollback: own PENDING deleted (1 row), nothing left to delete the second time (0 rows)', r = 'OK:1|OK:0', r);
+
+  -- A: the DB proof (guard_version) cannot be forged by a client, and a JSON stamp alone proves nothing
+  -- A1 a PENDING row written BEFORE the migration (client-forged, otherwise perfect JSON stamp, guard_version NULL) cannot be approved
+  c := camp(ta, 'AWAITING_APPROVAL'); id1 := seed(c, 'PENDING');
+  perform set_config('session_replication_role', 'replica', true);
+  update public.prompter_approvals set guard_version = null where id = id1;
+  perform set_config('session_replication_role', 'origin', true);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where id = %L', 'APPROVED', id1));
+  perform chk('A1 PENDING row with a perfect forged JSON stamp but guard_version NULL (written before the migration) -> approval_campaign_changed', r like '%approval_campaign_changed%' and (select status from public.prompter_approvals where id = id1) = 'PENDING', r);
+  -- A1b control: the very same row WITH guard_version = 2 is approvable, so guard_version is the only thing that differed
+  c := camp(ta, 'AWAITING_APPROVAL'); id1 := seed(c, 'PENDING');
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where id = %L', 'APPROVED', id1));
+  perform chk('A1b control: identical row with guard_version = 2 is approved', r = 'OK:1' and (select status from public.prompter_approvals where id = id1) = 'APPROVED', r);
+  -- A2 a client cannot choose guard_version on INSERT (NULL, 99 and 2 all end as the trigger's 2) nor change it on UPDATE
+  c := camp(ta);
+  r := as_user(ma, format($f$insert into public.prompter_approvals(tenant_id, approval_type, resource_type, resource_id, guard_version, context) values (%L, 'CAMPAIGN_LAUNCH', 'prompter_master_campaigns', %L, NULL, '{}')$f$, ta, c));
+  perform chk('A2 INSERT with guard_version NULL is stored with guard_version = 2 (trigger overwrites)', r = 'OK:1' and (ap(c)).guard_version = 2, r);
+  c := camp(ta);
+  r := as_user(ma, format($f$insert into public.prompter_approvals(tenant_id, approval_type, resource_type, resource_id, guard_version, context) values (%L, 'CAMPAIGN_LAUNCH', 'prompter_master_campaigns', %L, 99, '{}')$f$, ta, c));
+  perform chk('A2b INSERT with guard_version 99 is stored with guard_version = 2', r = 'OK:1' and (ap(c)).guard_version = 2, r);
+  r := as_user(oa, format('update public.prompter_approvals set guard_version = NULL where resource_id = %L', c))
+    || '|' || as_user(oa, 'update public.prompter_approvals set guard_version = 2 where id = ''11111111-0000-4000-8000-000000000001''');
+  perform chk('A3 UPDATE of guard_version (clearing a stamp, or stamping a legacy APPROVED row) -> approval_immutable_column (x2)', (length(r) - length(replace(r, 'approval_immutable_column', ''))) = 2 * length('approval_immutable_column'), r);
+  perform chk('A4 the three legacy APPROVED rows have guard_version NULL (never stamped, never backfilled)',
+    (select count(*) from public.prompter_approvals where id::text like '11111111-%' and guard_version is null) = 3, '');
 
   -- T tenant removal (ON DELETE CASCADE) still works with the delete guard
   insert into public.tenants(id) values ('c0000000-0000-4000-8000-00000000000c');

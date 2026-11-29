@@ -1207,6 +1207,23 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
     expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
   });
 
+  // FIX-207-DEPLOYMENT-FINAL (A): a JSON stamp is not proof; only approvals.guard_version = 2, written by the DB trigger, is
+  it.each([
+    ["a row written before the migration (guard_version NULL) even with a perfect forged JSON stamp", null],
+    ["a guard_version of the wrong value", 1],
+    ["a guard_version that is a string", "2"],
+  ])("%s is refused before any side effect", async (_name, guard_version) => {
+    harness = buildHarness();
+    fx.approvals = [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }];
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
+  });
+
+  it("a launch that cannot read guard_version (migration not applied: undefined column 42703) is refused with a clear message, before any side effect", async () => {
+    harness = buildHarness();
+    fx.approvalError = { code: "42703", message: "column prompter_approvals.guard_version does not exist" };
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /migrasi Approval Guard v2 belum diterapkan.*tidak ada yang dikirim ke platform/i);
+  });
+
   it("valid copy whose fingerprint matches the approval still goes on to the creative, with exactly that copy", async () => {
     harness = buildHarness();
     const result = await launchChannelCampaignAction("cc1");

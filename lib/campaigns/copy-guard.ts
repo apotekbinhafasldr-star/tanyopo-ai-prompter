@@ -126,6 +126,10 @@ export function buildCopySnapshot(rawProposal: unknown): CopySnapshot | null {
 export const COPY_SNAPSHOT_UNVERIFIED_MESSAGE =
   "Persetujuan ini belum diverifikasi database (migrasi Approval Guard v2 belum diterapkan saat diajukan). Kembalikan ke Draft, ajukan dan setujui ulang setelah migrasi diterapkan. Tidak ada yang dikirim ke platform.";
 
+/** The launch could not even read the database proof (guard_version): the Approval Guard v2 migration is not applied (or approvals are locked). */
+export const APPROVAL_GUARD_NOT_ACTIVE_MESSAGE =
+  "Pemeriksaan keamanan persetujuan belum aktif di database (migrasi Approval Guard v2 belum diterapkan). Peluncuran dibatalkan; tidak ada yang dikirim ke platform. Hubungi admin untuk menerapkan migrasi, lalu coba lagi.";
+
 export const COPY_CHANGED_MESSAGE =
   "Peluncuran dibatalkan: copy iklan berbeda dari yang disetujui Owner. Ajukan ulang campaign (Kembalikan ke Draft bila perlu) agar Owner menyetujui copy yang sekarang. Tidak ada yang dikirim ke platform.";
 
@@ -140,6 +144,15 @@ export const COPY_SNAPSHOT_LEGACY_MESSAGE =
  * Compares the approval's recorded copy fingerprint with the proposal that would be launched. Fail closed: only a version 2
  * snapshot whose hash equals the current copy passes. Missing or older snapshots, a malformed one, or an incomplete current copy are refused.
  */
+/**
+ * The DB proof: approvals.guard_version is written ONLY by the approvals guard trigger (the column does not exist before the migration, the trigger
+ * overwrites any client value and the UPDATE trigger forbids changing it). A JSON stamp inside context proves nothing on its own because a client
+ * could write it before the trigger existed. Anything other than the number 2 (NULL, missing, a string) is refused.
+ */
+export function checkApprovalGuardVersion(guardVersion: unknown): { ok: true } | { ok: false; message: string } {
+  return guardVersion === 2 ? { ok: true } : { ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE };
+}
+
 export function checkApprovalCopySnapshot(approvalContext: unknown, rawProposal: unknown): { ok: true } | { ok: false; message: string } {
   const raw =
     approvalContext !== null && typeof approvalContext === "object" && !Array.isArray(approvalContext)

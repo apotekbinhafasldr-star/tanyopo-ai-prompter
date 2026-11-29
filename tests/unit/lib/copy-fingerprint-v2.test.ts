@@ -3,6 +3,7 @@ import {
   COPY_CHANGED_MESSAGE,
   COPY_SNAPSHOT_LEGACY_MESSAGE,
   COPY_SNAPSHOT_UNVERIFIED_MESSAGE,
+  checkApprovalGuardVersion,
   buildCopySnapshot,
   checkApprovalCopySnapshot,
   copyFingerprintV2,
@@ -127,5 +128,12 @@ describe("buildCopySnapshot / checkApprovalCopySnapshot: only a matching version
     expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/belum diverifikasi database/);
     expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/Kembalikan ke Draft.*ajukan dan setujui ulang/);
     expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/Tidak ada yang dikirim ke platform/);
+  });
+});
+
+describe("checkApprovalGuardVersion: only the number 2 written by the database trigger is proof", () => {
+  it("accepts 2", () => expect(checkApprovalGuardVersion(2)).toEqual({ ok: true }));
+  it.each([[null], [undefined], [1], [3], ["2"], [true], [{}]])("refuses %j with the unverified message", (v) => {
+    expect(checkApprovalGuardVersion(v)).toEqual({ ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE });
   });
 });

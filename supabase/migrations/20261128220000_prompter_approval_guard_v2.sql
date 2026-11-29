@@ -62,6 +62,16 @@ language sql immutable parallel safe set search_path = pg_catalog, pg_temp as $$
 $$;
 
 -- ---------------------------------------------------------------------------
+-- 1a. Bukti guard yang tidak dapat dipalsukan klien: kolom guard_version
+-- ---------------------------------------------------------------------------
+-- Stempel JSON (context.copy_snapshot.source) dapat ditulis klien SEBELUM migrasi aktif (belum ada trigger). Kolom ini tidak: sebelum migrasi
+-- kolomnya tidak ada (INSERT/UPDATE klien yang menyebutnya ditolak PostgREST), sesudah migrasi trigger menimpa nilai klien dengan 2 saat INSERT
+-- dan menolak perubahan saat UPDATE. Baris lama (termasuk lima approval APPROVED) dan baris yang dibuat pada jendela deploy tetap NULL
+-- (tanpa backfill, tanpa default) sehingga launch menolak dan approve menolak. Launch hanya mempercayai guard_version = 2.
+alter table public.prompter_approvals add column if not exists guard_version smallint;
+comment on column public.prompter_approvals.guard_version is 'Diisi HANYA oleh trigger guard (2). NULL = baris dibuat tanpa guard; tidak boleh diluncurkan.';
+
+-- ---------------------------------------------------------------------------
 -- 1b. Snapshot tujuan: dibangun DB dari purchase_destination tersimpan (dipakai INSERT dan, untuk verifikasi ulang, saat APPROVE)
 -- ---------------------------------------------------------------------------
 -- Campaign dengan purchase_destination objek: snapshot dibangun dari nilai tersimpan, snapshot klien diabaikan.
@@ -134,6 +144,7 @@ begin
   new.decided_at := null;
   new.reason := null;
   new.created_at := now();
+  new.guard_version := 2;   -- nilai klien (termasuk NULL atau 99) selalu ditimpa
 
   if new.approval_type = 'CAMPAIGN_LAUNCH' then
     if new.resource_type is distinct from 'prompter_master_campaigns' then
@@ -187,9 +198,9 @@ begin
     raise exception 'approval_no_identity' using errcode = '42501';
   end if;
 
-  if (new.id, new.tenant_id, new.approval_type, new.resource_type, new.resource_id, new.requested_by, new.context, new.created_at)
+  if (new.id, new.tenant_id, new.approval_type, new.resource_type, new.resource_id, new.requested_by, new.context, new.created_at, new.guard_version)
      is distinct from
-     (old.id, old.tenant_id, old.approval_type, old.resource_type, old.resource_id, old.requested_by, old.context, old.created_at) then
+     (old.id, old.tenant_id, old.approval_type, old.resource_type, old.resource_id, old.requested_by, old.context, old.created_at, old.guard_version) then
     raise exception 'approval_immutable_column';
   end if;
 
@@ -216,6 +227,7 @@ begin
       if not found
          or v_camp.status is distinct from 'AWAITING_APPROVAL'
          or v_hash is null
+         or new.guard_version is distinct from 2
          or (new.context -> 'copy_snapshot' ->> 'version') is distinct from '2'
          or (new.context -> 'copy_snapshot' ->> 'source') is distinct from 'db'
          or (new.context -> 'copy_snapshot' ->> 'hash') is distinct from v_hash
@@ -299,5 +311,8 @@ revoke all on function public.prompter_approvals_guard_delete() from public, ano
 
 revoke truncate, trigger, references on table public.prompter_approvals from public, anon, authenticated;
 revoke insert, update, delete on table public.prompter_approvals from anon;
+-- Pemulihan sesudah rollback default (yang mengunci tulis authenticated): menerapkan ulang migrasi ini memasang kembali trigger LALU membuka tulis
+-- authenticated (RLS dan trigger tetap berlaku). Pada keadaan normal ini tidak mengubah apa pun (authenticated sudah memegang hak ini).
+grant select, insert, update, delete on table public.prompter_approvals to authenticated;
 
 commit;

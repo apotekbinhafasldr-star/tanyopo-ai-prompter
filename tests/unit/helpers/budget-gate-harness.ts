@@ -69,7 +69,7 @@ export function buildLaunchHarness(options: LaunchHarnessOptions = {}) {
       case "prompter_approvals": {
         // PR #36: the Meta launch reads the master's latest CAMPAIGN_LAUNCH approval.
         const approved = {
-          data: [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }],
+          data: [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version: 2, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }],
           error: null,
         };
         const builder: Record<string, unknown> = {};

@@ -32,6 +32,12 @@ const BY_CODE: ReadonlyArray<readonly [string, string]> = [
   ["approval_transition_invalid", "Perubahan status approval ini tidak diizinkan. Muat ulang halaman dan periksa status approval."],
   ["approval_immutable_column", "Data inti approval tidak dapat diubah. Tidak ada perubahan yang disimpan."],
   ["approval_delete_forbidden", "Approval yang sudah diputuskan tidak dapat dihapus."],
+  ["approval_no_identity", "Sesi tidak dikenali. Masuk ulang lalu coba lagi."],
+  ["approval_trusted_close_only", "Sesi server hanya boleh menutup approval, bukan menyetujuinya."],
+  [
+    "permission denied for table prompter_approvals",
+    "Pengajuan dan keputusan persetujuan sedang dikunci sementara oleh admin (pemeliharaan keamanan). Tidak ada perubahan yang disimpan. Coba lagi nanti atau hubungi admin.",
+  ],
 ];
 
 export const ALREADY_SUBMITTED_MESSAGE = "Campaign ini sudah diajukan sebelumnya.";

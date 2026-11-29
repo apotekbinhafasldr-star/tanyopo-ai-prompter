@@ -1,15 +1,14 @@
 -- Rollback untuk 20261128220000_prompter_approval_guard_v2.sql. Idempoten (aman diulang). Tidak menyentuh data baris.
--- DEFAULT AMAN: melepas trigger, fungsi, indeks, dan kebijakan DELETE, TETAPI TIDAK mengembalikan hak yang dicabut migrasi
--- (TRUNCATE/TRIGGER/REFERENCES dari anon+authenticated; INSERT/UPDATE/DELETE dari anon). Pola sama dengan #190: pencabutan hak adalah
--- pengurangan permukaan serangan yang tidak boleh dibuka lagi oleh rollback. Keadaan hak persis sebelum migrasi (rentan: setiap pengguna
--- dapat TRUNCATE tabel approval) hanya tersedia lewat berkas terpisah ...down-reopen-grants.sql yang harus dipilih sadar.
--- TRADE-OFF: setelah rollback, pagar DB hilang dan approval baru TIDAK lagi distempel DB; kode aplikasi baru menolak launch approval tanpa
--- stempel (fail-closed), jadi launch baru berhenti sampai migrasi diterapkan ulang atau kode lama dipulihkan. Pencabutan hak tidak mengganggu aplikasi
--- (aplikasi tidak memakai TRUNCATE/TRIGGER/REFERENCES; anon tidak punya jalur tulis yang sah).
--- Baris yang sudah memuat kunci context.guard tetap sah dibaca (kunci tambahan tidak berbahaya).
--- PERHATIAN URUTAN: kode aplikasi baru hanya menerima snapshot v2 (fail-closed) dan TIDAK bergantung pada migrasi ini, jadi rollback
--- database tidak memerlukan rilis balik aplikasi. Setelah rollback, pagar INSERT/UPDATE/DELETE di basis data hilang (hanya pagar aplikasi).
--- Kebijakan SELECT/INSERT/UPDATE lama tidak diubah oleh migrasi sehingga tidak perlu dipulihkan.
+-- DEFAULT AMAN = ROLLBACK DENGAN PENGUNCIAN. Melepas trigger, fungsi, indeks, dan kebijakan DELETE, dan SEKALIGUS mencabut INSERT/UPDATE/DELETE
+-- dari authenticated dan anon (serta TRUNCATE/TRIGGER/REFERENCES). Tanpa trigger, hak tulis authenticated akan membuka kembali celah
+-- manipulasi approval (status, context, decided_by), jadi tulis ditutup: SELECT tetap jalan (halaman dibaca), service_role tidak terpengaruh.
+-- Kolom guard_version DIPERTAHANKAN (tanpa kehilangan data; nilainya tak dapat dipalsukan karena authenticated tidak bisa menulis).
+-- DAMPAK: selama terkunci, pengajuan/keputusan/pembatalan approval dari aplikasi gagal (fail-closed, aplikasi menampilkan pesan terkunci);
+--         launch menolak approval tanpa guard_version = 2.
+-- PROSEDUR PEMULIHAN AMAN: (1) PILIHAN UTAMA: terapkan ulang 20261128220000_prompter_approval_guard_v2.sql (idempoten; memasang trigger LALU
+--   membuka tulis authenticated; baris tidak berubah). (2) DARURAT, hanya dengan keputusan pemilik sistem sadar akan kerentanan:
+--   ...down-reopen-grants.sql (mengembalikan hak tepat seperti sebelum migrasi, TANPA pagar). Tidak pernah otomatis.
+-- Baris yang sudah memuat context.guard atau guard_version tetap sah dibaca. Kebijakan SELECT/INSERT/UPDATE lama tidak diubah.
 begin;
 
 set local lock_timeout = '3s';
@@ -27,5 +26,7 @@ drop function if exists public.prompter_copy_fingerprint_v2(jsonb);
 
 drop index if exists public.prompter_approvals_one_active_launch;
 drop policy if exists "Pengaju mencabut approval PENDING sendiri" on public.prompter_approvals;
+
+revoke insert, update, delete, truncate, trigger, references on table public.prompter_approvals from public, anon, authenticated;
 
 commit;

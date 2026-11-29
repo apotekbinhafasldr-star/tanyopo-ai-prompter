@@ -20,8 +20,14 @@ describe("describeApprovalGuardError", () => {
     ["approval_transition_invalid", /tidak diizinkan/],
     ["approval_immutable_column", /tidak dapat diubah/],
     ["approval_delete_forbidden", /tidak dapat dihapus/],
+    ["approval_no_identity", /Sesi tidak dikenali/],
+    ["approval_trusted_close_only", /hanya boleh menutup/],
   ])("maps %s to an Indonesian message", (code, expected) => {
     expect(describeApprovalGuardError({ code: "P0001", message: code })).toMatch(expected);
+  });
+
+  it("maps the lock-down error (rollback revoked writes) to a clear message that nothing was saved", () => {
+    expect(describeApprovalGuardError({ code: "42501", message: "permission denied for table prompter_approvals" })).toMatch(/dikunci sementara.*Tidak ada perubahan yang disimpan/);
   });
 
   it("returns null for anything else so the caller keeps its generic message", () => {

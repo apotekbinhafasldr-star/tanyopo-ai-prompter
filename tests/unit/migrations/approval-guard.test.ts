@@ -48,7 +48,9 @@ describe("Approval Guard v2 migration: scope", () => {
     expect(up).toMatch(/public\.fn_current_role\(\)/);
     expect(up).not.toMatch(/(create|alter|drop)( or replace)? function public\.fn_current_/);
     expect([...up.matchAll(/create (?:unique )?index (?:if not exists )?([a-z0-9_]+)/g)].map((m) => m[1])).toEqual(["prompter_approvals_one_active_launch"]);
-    expect(up).not.toMatch(/create table|alter table|drop table|create extension|create role|alter role|alter default privileges|cron\.|truncate table/);
+    expect(up).not.toMatch(/create table|drop table|create extension|create role|alter role|alter default privileges|cron\.|truncate table/);
+    // the only ALTER is the additive, nullable, default-less proof column (metadata-only; existing rows are not rewritten)
+    expect([...up.matchAll(/alter table [^;]*;/g)].map((x) => x[0])).toEqual(["alter table public.prompter_approvals add column if not exists guard_version smallint;"]);
     expect(down).not.toMatch(/create table|alter table|drop table|drop schema|fn_current_/);
   });
 
@@ -109,6 +111,10 @@ describe("Approval Guard v2 migration: guard properties", () => {
     // approve-time binding is fail-closed: a missing hash, stamp, budget or destination can never compare as equal
     expect(up).toContain("v_hash is null");
     expect(up).toContain("(new.context -> 'copy_snapshot' ->> 'source') is distinct from 'db'");
+    // the unforgeable proof: written by the INSERT trigger only, immutable afterwards, required to approve
+    expect(up).toContain("new.guard_version := 2;");
+    expect(up).toContain("or new.guard_version is distinct from 2");
+    expect(up).toContain("new.created_at, new.guard_version) is distinct from (old.id");
     expect(up).toContain("is distinct from v_camp.daily_budget");
     expect(up).toContain("is distinct from v_camp.total_budget");
     expect(up).toContain("(new.context -> 'copy_snapshot' ->> 'version') is distinct from '2'");
@@ -148,10 +154,19 @@ describe("Approval Guard v2 rollback", () => {
     expect(down).not.toMatch(/\bgrant\b/);
   });
 
+  it("B: the default rollback LOCKS writes (no trigger + open INSERT/UPDATE would re-open approval manipulation) and keeps the proof column", () => {
+    expect(down).toContain("revoke insert, update, delete, truncate, trigger, references on table public.prompter_approvals from public, anon, authenticated;");
+    expect(down).not.toMatch(/drop column|alter table/);
+    // recovery path 1: re-applying the migration re-installs the guard and only then re-opens authenticated DML
+    expect(up).toContain("grant select, insert, update, delete on table public.prompter_approvals to authenticated;");
+    expect(up.indexOf("create trigger prompter_approvals_guard_update_trg")).toBeLessThan(up.indexOf("grant select, insert, update, delete on table public.prompter_approvals to authenticated;"));
+  });
+
   it("the pre-migration grants come back only through a separate, explicitly named opt-in file", () => {
     const reopen = flat(read(REOPEN));
     expect(reopen).toContain("grant truncate, trigger, references on table public.prompter_approvals to anon, authenticated;");
     expect(reopen).toContain("grant insert, update, delete on table public.prompter_approvals to anon;");
+    expect(reopen).toContain("grant select, insert, update, delete on table public.prompter_approvals to authenticated;");
     expect(reopen).not.toMatch(/drop |create |alter /);
     expect(read(REOPEN)).toMatch(/OPT-IN, BERBAHAYA/);
   });
