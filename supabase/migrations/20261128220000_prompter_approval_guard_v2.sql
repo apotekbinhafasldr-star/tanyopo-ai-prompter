@@ -32,12 +32,19 @@
 -- dibangun ulang dan distempel DB (context.copy_snapshot.source='db'), UPDATE hanya boleh menutup (EXPIRED), DELETE hanya baris PENDING
 -- (kecuali cascade penghapusan tenant). Hanya stempel DB yang dipercaya launch; baris lama tanpa stempel ditolak launch dan tidak bisa disetujui.
 --
--- URUTAN DEPLOY (lihat PR): kode aplikasi DULU, migrasi SESUDAHNYA. Kode baru menulis dan menerima HANYA snapshot v2 dan berfungsi dengan
--- atau tanpa migrasi ini. Migrasi ini menimpa context pengajuan dengan nilai yang sama (hash v2 identik), jadi aplikasi lama maupun baru
--- tidak terblokir pada INSERT; aplikasi lama (menerima hanya v1) akan menolak launch approval ber-v2 (fail-closed), karena itu kode lebih dulu.
+-- BUKTI GUARD TAK TERPALSUKAN: kolom prompter_approvals.guard_version (nullable, tanpa default, tanpa backfill) hanya ditulis trigger INSERT
+-- (nilai 2), immutable di UPDATE, wajib untuk APPROVE. Stempel JSON context.copy_snapshot.source saja BUKAN bukti (klien dapat menulisnya sebelum
+-- migrasi aktif). Launch hanya mempercayai guard_version = 2 dan menolak (fail-closed) bila kolom tidak terbaca (42703) atau NULL.
 --
--- Transaksi eksplisit: atomik; lock_timeout 3 detik, statement_timeout 10 detik. Idempoten. Rollback:
--- supabase/rollback/20261128220000_prompter_approval_guard_v2.down.sql.
+-- URUTAN DEPLOY FINAL: MIGRASI DULU, kode aplikasi SESUDAHNYA (menggantikan rancangan awal "kode dulu"). Alasan: dengan migrasi lebih dulu tidak
+-- pernah terbentuk baris tanpa guard; aplikasi lama tetap bisa submit/approve/cancel/recovery (trigger membangun ulang context, kolom tambahan
+-- tidak dibaca aplikasi lama) dan hanya launch baru oleh kode lama tertahan (fail-closed, mengharapkan snapshot v1) sampai kode baru dideploy.
+-- Kode baru tanpa migrasi juga fail-closed (launch menolak: kolom tidak ada), tetapi submit pada jendela itu membuat PENDING tanpa guard yang
+-- tidak dapat disetujui/diluncurkan sesudah migrasi (batalkan lalu ajukan ulang). Jika migrasi ditunda, launch tetap tertutup (gerbang S1
+-- BUDGET_WRITE_ENABLED_PLATFORMS kosong + pemeriksaan guard_version). Rincian ada di body PR #207 dan bagian "Pembaruan FIX-207-DEPLOYMENT-FINAL".
+--
+-- Transaksi eksplisit: atomik; lock_timeout 3 detik, statement_timeout 10 detik. Idempoten. Rollback (default = penguncian tulis, bukan pembukaan hak):
+-- supabase/rollback/20261128220000_prompter_approval_guard_v2.down.sql; pemulihan: terapkan ulang migrasi ini.
 begin;
 
 set local lock_timeout = '3s';
