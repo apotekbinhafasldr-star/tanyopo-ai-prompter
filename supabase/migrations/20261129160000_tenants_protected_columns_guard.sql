@@ -15,6 +15,9 @@
 --   saldo_dompet_referral, kode_referral_platform, direferensikan_oleh. 23 kolom lain (kelas 1 dan 3) tetap boleh ditulis owner. Menulis ulang
 --   baris penuh dengan nilai kelas 2 yang sama (no-op) lolos, jadi klien UMKMpro/PUBLOE yang mengirim semua kolom tidak patah.
 --
+-- OBSERVE BUKAN PENUTUPAN S-1: selama mode OBSERVE semua jalur eksploit tetap terbuka (hanya tercatat di log). Celah S-1 baru tertutup setelah ENFORCE diterapkan.
+--   Batas yang diketahui (diuji sebagai K1-K6 di supabase/tests/tenants-guard/t_review.sql): role anak/anggota anon-authenticated, SET ROLE ke role istimewa oleh session user,
+--   RPC SECURITY DEFINER yang menulis tenants dari argumen klien, INSERT bila kelak ada policy INSERT, pembulatan timestamp klien, hak TRIGGER bawaan.
 -- MODE: berkas ini memasang mode OBSERVE (v_enforce = false): pelanggaran HANYA dicatat sebagai WARNING 'TENANTS_GUARD_OBSERVE role=.. tenant=.. cols=..'
 --   di log Postgres (nama kolom dan id tenant, tanpa nilai), tulis tetap lolos. Mode ENFORCE (tolak 42501 TENANT_PROTECTED_COLUMN) HANYA lewat berkas
 --   tahap terpisah supabase/staged/20261129160000_tenants_protected_columns_guard/enforce.sql, sengaja DI LUAR supabase/migrations agar tidak ikut

@@ -83,6 +83,22 @@ grep -E '^FAIL' "$W/enf.txt" >/dev/null && { bad "ENFORCE suite reported FAIL li
 neg=$(grep -c '^PASS N' "$W/enf.txt"); pos=$(grep -cE '^PASS (P|E|S)' "$W/enf.txt")
 [ "$neg" -ge 22 ] && [ "$pos" -ge 40 ] && pass "matrix size: $neg negative and $pos positive checks (>= 22 / >= 40)" || bad "matrix too small: neg=$neg pos=$pos"
 
+
+# ---- 4b) REVIEW suite (roles, effective grants, DEFINER, INSERT/UPSERT/MERGE, referral, documented limits K1-K5) on the ENFORCE install
+if PS -d tg_a -v ON_ERROR_STOP=1 -f "$here/t_review.sql" >"$W/rev.txt" 2>&1 && ! grep -q '^FAIL' "$W/rev.txt"; then pass "REVIEW suite: $(grep -c '^PASS' "$W/rev.txt") checks (role bypass, effective grants, DEFINER, INSERT/UPSERT/MERGE, referral, documented limits)"; else bad "REVIEW suite"; grep -E '^FAIL|ERROR' "$W/rev.txt" | head; fi
+# K2: SET ROLE is checked against the SESSION user (PostgREST: authenticator). A session user that is a member of a bypass role lets the client step around the guard;
+# a role the session user is NOT a member of is refused. Uses SET SESSION AUTHORIZATION (superuser only) so no password-less login is needed.
+PS -d tg_a -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname='tg_sess') then create role tg_sess nologin in role authenticated, tg_bypass; end if; end \$\$" -c "grant usage on schema public to tg_sess" -c "select tg_reset_fixture()" >/dev/null
+setrole() { PS -d tg_a -At -c "set session authorization tg_sess" -c "set role authenticated" -c "select set_config('request.jwt.claims','{\"sub\":\"$OA\",\"role\":\"authenticated\"}',false)" -c "set role $1" -c "update public.tenants set paket='pro' where id='$TA'" 2>&1; }
+OUT=$(setrole tg_other); echo "$OUT" | grep -qi 'permission denied' && pass "K2: SET ROLE to a role the SESSION user is not a member of is refused" || bad "K2 negative: $OUT"
+OUT=$(setrole tg_bypass); [ "$(PA -d tg_a -c "select paket from public.tenants where id='$TA'")" = pro ] && pass "K2 (documented limit): a session user that is a member of a bypass role lets a client with raw SQL step around the guard; check V7 in production (UNKNOWN there)" || bad "K2 positive control: $OUT"
+PS -d tg_a -c "select tg_reset_fixture()" >/dev/null
+# K6: an INSERT policy for authenticated would open INSERT with paket/saldo of the client's choice (the guard is BEFORE UPDATE only); V8 watches the policies
+mk tg_ins; P -d tg_ins -f "$UP" >/dev/null; P -d tg_ins -f "$ENF" >/dev/null
+P -d tg_ins -c "create policy tg_ins_open on public.tenants for insert to authenticated with check (true)" >/dev/null
+OUT=$(PS -d tg_ins -At -c "set role authenticated" -c "insert into public.tenants(id,nama_usaha,paket,saldo_dompet_referral) values (gen_random_uuid(),'x','pro',999999)" 2>&1)
+[ "$(PA -d tg_ins -c "select count(*) from public.tenants where paket='pro' and saldo_dompet_referral=999999")" = 1 ] && pass "K6 (documented limit): if someone ever adds an INSERT policy for authenticated, INSERT bypasses a BEFORE UPDATE guard; today there is none (V8 must show no INSERT policy)" || bad "K6 control: $OUT"
+
 # ---- 5) back to OBSERVE and forward again
 snapto tg_a "$W/snap_pre_dto.txt"
 P -d tg_a -f "$DTO" >/dev/null && P -d tg_a -f "$DTO" >/dev/null && pass "down-to-observe applies and is idempotent" || bad "down-to-observe"
@@ -153,6 +169,7 @@ for guard in "drop trigger trg_aa_guard_tenants_protected on public.tenants" \
   if ! PS -d tg_n -v ON_ERROR_STOP=1 -f "$here/t_enforce.sql" >"$W/neg.txt" 2>&1 || grep -q '^FAIL' "$W/neg.txt"; then pass "negative control fails the suite as it should: $guard"; else bad "negative control did not fail: $guard"; fi
 done
 
-for d in tg_a tg_r tg_x tg_y tg_g0 tg_g1 tg_g2 tg_g3 tg_g4 tg_e0 tg_e1 tg_e3 tg_dr tg_n; do PS -d postgres -c "drop database if exists $d" >/dev/null 2>&1; done
+for d in tg_ins tg_a tg_r tg_x tg_y tg_g0 tg_g1 tg_g2 tg_g3 tg_g4 tg_e0 tg_e1 tg_e3 tg_dr tg_n; do PS -d postgres -c "drop database if exists $d" >/dev/null 2>&1; done
+for r in tg_sess tg_child tg_other tg_bypass; do PS -d postgres -c "drop role if exists $r" >/dev/null 2>&1; done
 rm -rf "$W"
 [ "$fail" = 0 ] && echo "ALL TENANTS GUARD CHECKS PASSED" || { echo "SOME CHECKS FAILED"; exit 1; }

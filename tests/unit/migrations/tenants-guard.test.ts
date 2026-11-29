@@ -194,11 +194,41 @@ describe("tenants guard: verification file is read-only", () => {
     expect(read(VER)).toMatch(/V1 [^\n]*\n[^\n]*\n-- V2 /);
     expect(ver).toContain("information_schema.columns where table_schema = 'public' and table_name = 'tenants'");
   });
+
+  it("V7 (role membership) and V8 (no INSERT/ALL policy on tenants) exist for the documented limits", () => {
+    expect(ver).toContain("from pg_auth_members am");
+    expect(ver).toContain("'anggota dari '");
+    expect(ver).toContain("from pg_policy where polrelid = 'public.tenants'::regclass");
+  });
+});
+
+describe("tenants guard: OBSERVE and ENFORCE stay separated; nothing applies the staged file automatically", () => {
+  it("the local QA applier globs supabase/migrations/*.sql only and skips this migration explicitly; no script or workflow names supabase/staged", () => {
+    const apply = read("scripts/qa/apply-local-db.sh");
+    expect(apply).toContain('"$root"/supabase/migrations/*.sql');
+    expect(apply).not.toMatch(/supabase\/staged|staged\//);
+    for (const dir of ["scripts", ".github/workflows"]) {
+      for (const f of readdirSync(path.join(root, dir), { recursive: true }) as string[]) {
+        const full = path.join(root, dir, f);
+        if (!/\.(sh|mjs|js|ts|py|yml|yaml)$/.test(f)) continue;
+        expect(readFileSync(full, "utf-8"), `${dir}/${f}`).not.toMatch(/supabase\/staged/);
+      }
+    }
+  });
+
+  it("the production package manifest does not list the guard (it can only be applied through an explicit, separately approved step)", () => {
+    expect(read("supabase/prod-packages/manifest.json")).not.toMatch(/tenants_protected_columns_guard|supabase\/staged/);
+  });
+
+  it("the migration header and the docs state that OBSERVE does NOT close S-1", () => {
+    expect(read(MIG)).toMatch(/OBSERVE BUKAN PENUTUPAN S-1/);
+    expect(read("docs/DATABASE.md")).toMatch(/OBSERVE does NOT close S-1/);
+  });
 });
 
 describe("tenants guard: the harness exists and matches the migration name", () => {
   it("run-local.sh, support.sql, helpers.sql and the three suites are present; the CI wrapper runs the harness", () => {
-    for (const f of ["run-local.sh", "support.sql", "helpers.sql", "t_baseline.sql", "t_observe.sql", "t_enforce.sql"]) {
+    for (const f of ["run-local.sh", "support.sql", "helpers.sql", "t_baseline.sql", "t_observe.sql", "t_enforce.sql", "t_review.sql"]) {
       expect(existsSync(path.join(root, "supabase/tests/tenants-guard", f)), f).toBe(true);
     }
     expect(read("supabase/tests/tenants-guard/run-local.sh")).toContain(NAME);
