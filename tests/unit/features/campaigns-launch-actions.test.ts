@@ -1103,7 +1103,7 @@ describe("launchChannelCampaignAction — Meta flight end_time (launch time + du
 });
 
 describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", () => {
-  const snapshotOf = (p: unknown) => buildCopySnapshot(p) as NonNullable<ReturnType<typeof buildCopySnapshot>>;
+  const snapshotOf = (p: unknown) => ({ ...(buildCopySnapshot(p) as NonNullable<ReturnType<typeof buildCopySnapshot>>), source: "db" as const });
   const approvedWith = (context: unknown) => [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", context }];
   const LEGACY_COPY = { headline: "Kopi Robusta Aceh", primary_text: "Kopi sangrai medium 200 gram", cta: "Lihat" };
 
@@ -1179,6 +1179,49 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
     harness = buildHarness();
     fx.approvals = approvedWith(context);
     expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /persetujuan ini dibuat sebelum copy dicatat/);
+  });
+
+  it.each([
+    ["a version 1 fingerprint (made before Approval Guard v2, even with a valid-looking hash)", { copy_snapshot: { version: 1, algorithm: "sha256", hash: "a".repeat(64) } }],
+    ["a version 2 label with the old algorithm", { copy_snapshot: { version: 2, algorithm: "sha256", hash: "a".repeat(64) } }],
+    ["an old approval without any copy fingerprint", { destination_snapshot: { version: 1, kind: "legacy_unresolved" } }],
+  ])("%s gets the clear legacy-approval message with the way to resubmit", async (_name, context) => {
+    harness = buildHarness();
+    fx.approvals = approvedWith(context);
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /snapshot copy versi 2.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
+  });
+
+  it("a version 2 fingerprint with a non-string hash is refused as a changed copy", async () => {
+    harness = buildHarness();
+    fx.approvals = approvedWith({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42, source: "db" } });
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /copy iklan berbeda dari yang disetujui/);
+  });
+
+  it.each([
+    ["a v2 snapshot with the right hash but no DB stamp (written while the migration was not applied)", undefined],
+    ["a v2 snapshot whose stamp is not exactly 'db'", "app"],
+    ["a v2 snapshot whose stamp is a non-string", true],
+  ])("%s is refused as not verified by the database, before any side effect", async (_name, source) => {
+    harness = buildHarness();
+    fx.approvals = approvedWith({ copy_snapshot: { ...buildCopySnapshot(LAUNCHABLE_PROPOSAL), ...(source === undefined ? {} : { source }) } });
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
+  });
+
+  // FIX-207-DEPLOYMENT-FINAL (A): a JSON stamp is not proof; only approvals.guard_version = 2, written by the DB trigger, is
+  it.each([
+    ["a row written before the migration (guard_version NULL) even with a perfect forged JSON stamp", null],
+    ["a guard_version of the wrong value", 1],
+    ["a guard_version that is a string", "2"],
+  ])("%s is refused before any side effect", async (_name, guard_version) => {
+    harness = buildHarness();
+    fx.approvals = [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version: guard_version as number | null, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }];
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
+  });
+
+  it("a launch that cannot read guard_version (migration not applied: undefined column 42703) is refused with a clear message, before any side effect", async () => {
+    harness = buildHarness();
+    fx.approvalError = { code: "42703", message: "column prompter_approvals.guard_version does not exist" };
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /migrasi Approval Guard v2 belum diterapkan.*tidak ada yang dikirim ke platform/i);
   });
 
   it("valid copy whose fingerprint matches the approval still goes on to the creative, with exactly that copy", async () => {

@@ -849,6 +849,8 @@ export interface Database {
           reason: string | null;
           context: Json;
           created_at: string;
+          /** Written only by the approvals guard trigger (2). NULL = created without the guard; never launchable. */
+          guard_version: number | null;
         };
         Insert: {
           id?: string;
