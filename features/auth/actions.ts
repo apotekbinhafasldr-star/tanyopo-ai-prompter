@@ -19,6 +19,7 @@ import { isExistingAccountSignUp } from "@/lib/auth/existing-account";
 import { isUncertainSignupOutcome, mapSignupError, UNCERTAIN_SIGNUP_MESSAGE } from "@/lib/auth/signup-error";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import { isEmailOtpEnabled } from "@/lib/auth/email-otp";
+import { evaluateInvite, INVITE_DENIED_MESSAGE, logInviteDenied } from "@/lib/access/invite-gate";
 import { mapLoginError } from "@/lib/auth/login-error";
 import { recordSignupLegal } from "@/lib/consent/signup-legal";
 import { PRIVACY_NOTICE_VERSION } from "@/features/legal/legal-versions";
@@ -208,6 +209,15 @@ export async function registerAction(
 
   const supabase = sessionClient;
   const { nama, namaUsaha, email, password } = parsed.data;
+
+  // Soft-launch invite gate (LINOE_INVITE_ONLY): after validation and the rate limit, BEFORE signUp(), so an address
+  // that is not invited never reaches Supabase Auth and the answer is the same whether or not an account exists.
+  // Server-side only; a no-op while the flag is off.
+  const invite = evaluateInvite({ email });
+  if (!invite.allowed) {
+    logInviteDenied("register", invite.reason);
+    return { error: INVITE_DENIED_MESSAGE, values };
+  }
 
   // No automatic retry anywhere: a signUp() whose outcome is unknown may already have created the account, and a
   // second blind attempt could create a duplicate. A thrown error or a transport-level failure is reported as

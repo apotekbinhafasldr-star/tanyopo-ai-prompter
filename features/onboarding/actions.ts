@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { onboardingSchema } from "@/schemas/onboarding";
+import { evaluateInvite, INVITE_ACCESS_PATH, logInviteDenied } from "@/lib/access/invite-gate";
 
 export interface OnboardingActionState {
   error: string | null;
@@ -16,6 +17,14 @@ async function currentTenantId() {
 
   if (!user) {
     redirect("/login");
+  }
+
+  // Soft-launch invite gate: onboarding does not pass through requireSessionContext, so it checks for itself (covers
+  // both completeOnboardingAction and skipOnboardingAction). A no-op while LINOE_INVITE_ONLY is off.
+  const invite = evaluateInvite(user, { requireConfirmed: true });
+  if (!invite.allowed) {
+    logInviteDenied("onboarding", invite.reason);
+    redirect(INVITE_ACCESS_PATH);
   }
 
   const { data: tenantId, error } = await supabase.rpc("fn_current_tenant_id");
