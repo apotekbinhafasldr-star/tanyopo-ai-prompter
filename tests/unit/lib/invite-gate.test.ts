@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   evaluateInvite,
   INVITE_MAX_EMAILS,
+  getInviteGateMode,
   isEmailInvited,
   isInviteGateActive,
   isUserInvited,
@@ -65,26 +66,46 @@ describe("normalizeInviteEmail", () => {
 });
 
 describe("isInviteGateActive", () => {
-  it("is on only for the exact string 'true'", () => {
-    for (const v of ["true"]) {
+  it("only unset, empty and exactly 'false' leave the app open; 'true' is on", () => {
+    for (const v of ["", "false"]) {
       vi.stubEnv("LINOE_INVITE_ONLY", v);
-      expect(isInviteGateActive()).toBe(true);
-    }
-    for (const v of ["", "TRUE", "True", "1", "yes", " true", "true ", "false"]) {
-      vi.stubEnv("LINOE_INVITE_ONLY", v);
+      expect(getInviteGateMode()).toBe("off");
       expect(isInviteGateActive()).toBe(false);
     }
+    vi.stubEnv("LINOE_INVITE_ONLY", "true");
+    expect(getInviteGateMode()).toBe("on");
+    expect(isInviteGateActive()).toBe(true);
   });
+
+  it.each(["TRUE", "True", "1", "yes", "on", "off", " ", " true", "true ", "false ", "FALSE", "False", "0", "no", "tru", "enabled"])(
+    "invalid flag value %j is treated as ACTIVE (fail-closed), never as off",
+    (v) => {
+      vi.stubEnv("LINOE_INVITE_ONLY", v);
+      expect(getInviteGateMode()).toBe("invalid_flag");
+      expect(isInviteGateActive()).toBe(true);
+    },
+  );
 });
 
 describe("gate off (flag not 'true'): behaviour unchanged", () => {
-  it.each([[undefined], ["false"], ["TRUE"], ["1"]])("allows anyone, even with no list (flag=%s)", (flag) => {
+  it.each([[undefined], [""], ["false"]])("allows anyone, even with no list (flag=%j)", (flag) => {
     gate(flag, undefined);
     expect(isEmailInvited("stranger@example.test")).toBe(true);
     expect(isEmailInvited(null)).toBe(true);
     expect(isUserInvited({ email: "stranger@example.test", email_confirmed_at: null })).toBe(true);
     expect(evaluateInvite(null)).toEqual({ allowed: true, reason: "gate_off" });
   });
+
+  it.each(["TRUE", "True", "1", "yes", " ", " true", "off"])(
+    "invalid flag %j denies EVERYONE, even a listed, confirmed address",
+    (flag) => {
+      gate(flag, "founder@example.test");
+      const confirmed = { email: "founder@example.test", email_confirmed_at: "2026-11-29T00:00:00Z" };
+      expect(isEmailInvited("founder@example.test")).toBe(false);
+      expect(isUserInvited(confirmed)).toBe(false);
+      expect(evaluateInvite(confirmed, { requireConfirmed: true })).toEqual({ allowed: false, reason: "flag_invalid" });
+    },
+  );
 
   it("ignores a garbage list while off", () => {
     gate("false", "garbage");
@@ -126,7 +147,10 @@ describe("gate on: allow / deny matrix", () => {
     expect(isUserInvited({ email: "a@example.test", email_confirmed_at: null })).toBe(false);
     expect(isUserInvited({ email: "a@example.test" })).toBe(false);
     expect(isUserInvited({ email: "a@example.test", email_confirmed_at: "2026-11-29T00:00:00Z" })).toBe(true);
-    expect(isUserInvited({ email: "a@example.test", confirmed_at: "2026-11-29T00:00:00Z" })).toBe(true);
+    // Only email_confirmed_at counts: a generic confirmed_at (e.g. phone/other identity) does not.
+    expect(
+      isUserInvited({ email: "a@example.test", confirmed_at: "2026-11-29T00:00:00Z" } as Parameters<typeof isUserInvited>[0]),
+    ).toBe(false);
     expect(isUserInvited({ email: "x@example.test", email_confirmed_at: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(isUserInvited(null)).toBe(false);
   });

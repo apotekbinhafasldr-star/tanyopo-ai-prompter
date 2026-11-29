@@ -1,12 +1,22 @@
 /**
  * Soft-launch invite gate (F-SOFTLAUNCH-ALLOWLIST, Opsi A): an env allowlist of exact e-mail addresses.
  *
- * - LINOE_INVITE_ONLY exactly "true"  -> gate ACTIVE. Anything else (unset, "TRUE", "1", " true") -> gate OFF and
- *   behaviour is identical to before this file existed.
- * - LINOE_INVITE_EMAILS: comma-separated, trimmed, lower-cased, EXACT match (no wildcard, no domain, no dot/plus
- *   folding), at most INVITE_MAX_EMAILS distinct addresses.
- * - FAIL-CLOSED: while the gate is active, an empty list, a list over the limit, any malformed entry, or any thrown
- *   error means NOBODY is allowed (the Founder included). Recovery is to fix the env and redeploy.
+ * LINOE_INVITE_ONLY (explicit, fail-closed rule):
+ *   - unset or "" (empty)  -> gate OFF: behaviour identical to before this file existed.
+ *   - exactly "false"      -> gate OFF (explicit).
+ *   - exactly "true"       -> gate ON: the list below decides.
+ *   - ANYTHING else ("True", "TRUE", "1", "yes", " ", " true", "off", typos...) -> gate ON in INVALID-FLAG mode:
+ *     nobody is allowed (a misspelt flag must never silently open access). Fix the value and redeploy.
+ *
+ * LINOE_INVITE_EMAILS: comma-separated, trimmed, lower-cased, EXACT match (no wildcard, no domain, no dot/plus
+ * folding), at most INVITE_MAX_EMAILS distinct ADDRESSES. The limit counts e-mail addresses, not tenants: a tenant
+ * with several members needs one entry per person who must get in.
+ *
+ * FAIL-CLOSED: while the gate is on, an empty list, a list over the limit, any malformed entry, or any thrown error
+ * means NOBODY is allowed (the Founder included). Recovery is to fix the env and redeploy.
+ *
+ * Sessions additionally require `email_confirmed_at` (taken from the user object returned by
+ * supabase.auth.getUser(), which Supabase Auth validates server-side; never from a cookie or client value).
  *
  * Enforced server-side only (registerAction, requireSessionContext, onboarding). It never depends on UI state and
  * never touches Supabase Auth, which is shared with other Tanyopo products. Pure module: no I/O, no logging of
@@ -49,18 +59,27 @@ export function parseInviteEmails(raw: string | undefined | null): InviteListPar
   return { ok: true, emails };
 }
 
+export type InviteGateMode = "off" | "on" | "invalid_flag";
+
+export function getInviteGateMode(): InviteGateMode {
+  const raw = process.env.LINOE_INVITE_ONLY;
+  if (raw === undefined || raw === "" || raw === "false") return "off";
+  if (raw === "true") return "on";
+  return "invalid_flag";
+}
+
+/** True for "on" AND "invalid_flag": only unset, "" and "false" leave the app open. */
 export function isInviteGateActive(): boolean {
-  return process.env.LINOE_INVITE_ONLY === "true";
+  return getInviteGateMode() !== "off";
 }
 
 export type InviteDecision =
   | { allowed: true; reason: "gate_off" | "invited" }
-  | { allowed: false; reason: "not_invited" | "no_email" | "not_confirmed" | "list_invalid" | "error" };
+  | { allowed: false; reason: "not_invited" | "no_email" | "not_confirmed" | "list_invalid" | "flag_invalid" | "error" };
 
 type InviteSubject = {
   email?: string | null;
   email_confirmed_at?: string | null;
-  confirmed_at?: string | null;
 };
 
 /**
@@ -72,13 +91,15 @@ export function evaluateInvite(
   options: { requireConfirmed?: boolean } = {},
 ): InviteDecision {
   try {
-    if (!isInviteGateActive()) return { allowed: true, reason: "gate_off" };
+    const mode = getInviteGateMode();
+    if (mode === "off") return { allowed: true, reason: "gate_off" };
+    if (mode === "invalid_flag") return { allowed: false, reason: "flag_invalid" };
     const list = parseInviteEmails(process.env.LINOE_INVITE_EMAILS);
     if (!list.ok) return { allowed: false, reason: "list_invalid" };
     const email = normalizeInviteEmail(subject?.email);
     if (email === null) return { allowed: false, reason: "no_email" };
     if (!list.emails.has(email)) return { allowed: false, reason: "not_invited" };
-    if (options.requireConfirmed && !(subject?.email_confirmed_at || subject?.confirmed_at)) {
+    if (options.requireConfirmed && !subject?.email_confirmed_at) {
       return { allowed: false, reason: "not_confirmed" };
     }
     return { allowed: true, reason: "invited" };

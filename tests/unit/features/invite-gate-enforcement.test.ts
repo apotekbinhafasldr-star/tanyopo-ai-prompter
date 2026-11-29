@@ -137,6 +137,14 @@ describe("registerAction + invite gate (server-side, no UI involved)", () => {
     expect(signUpMock).not.toHaveBeenCalled();
   });
 
+  it.each(["True", "1", "yes", " "])("invalid flag %j: registration is refused for everyone, signUp not called", async (flag) => {
+    vi.stubEnv("LINOE_INVITE_ONLY", flag);
+    vi.stubEnv("LINOE_INVITE_EMAILS", INVITED);
+    const result = await registerAction({ error: null }, registerForm(INVITED));
+    expect(result.error).toBe(INVITE_DENIED_MESSAGE);
+    expect(signUpMock).not.toHaveBeenCalled();
+  });
+
   it("flag not set: behaves exactly as before, any address reaches signUp", async () => {
     signUpMock.mockResolvedValue({ data: { user: { identities: [{}] }, session: null }, error: null });
     const result = await registerAction({ error: null }, registerForm(STRANGER));
@@ -190,6 +198,20 @@ describe("requireSessionContext + invite gate", () => {
     expect(fromMock).toHaveBeenCalledWith("user_profiles");
   });
 
+  it.each(["True", "1", "yes", " "])("invalid flag %j redirects even a listed, confirmed user", async (flag) => {
+    vi.stubEnv("LINOE_INVITE_ONLY", flag);
+    vi.stubEnv("LINOE_INVITE_EMAILS", INVITED);
+    getUserMock.mockResolvedValue({ data: { user: { id: "u12", email: INVITED, email_confirmed_at: CONFIRMED_AT } } });
+    await expectRedirect(requireSessionContext(), "/akses-undangan");
+    expect(fromMock).not.toHaveBeenCalled();
+  });
+
+  it("a generic confirmed_at without email_confirmed_at is not enough", async () => {
+    gateOn();
+    getUserMock.mockResolvedValue({ data: { user: { id: "u13", email: INVITED, email_confirmed_at: null, confirmed_at: CONFIRMED_AT } } });
+    await expectRedirect(requireSessionContext(), "/akses-undangan");
+  });
+
   it("flag off: an unlisted, unconfirmed user is not stopped by the gate (existing behaviour)", async () => {
     getUserMock.mockResolvedValue({ data: { user: { id: "u6", email: STRANGER, email_confirmed_at: null } } });
     const chain = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), single: vi.fn(async () => ({ data: null, error: { message: "x" } })) };
@@ -229,6 +251,14 @@ describe("onboarding actions + invite gate", () => {
     const result = await completeOnboardingAction({ error: null }, onboardingForm());
     expect(rpcMock).toHaveBeenCalledWith("fn_current_tenant_id");
     expect(result.error).toMatch(/Gagal memuat data akun/);
+  });
+
+  it("invalid flag value refuses onboarding for everyone", async () => {
+    vi.stubEnv("LINOE_INVITE_ONLY", "True");
+    vi.stubEnv("LINOE_INVITE_EMAILS", INVITED);
+    getUserMock.mockResolvedValue({ data: { user: { id: "u14", email: INVITED, email_confirmed_at: CONFIRMED_AT } } });
+    await expectRedirect(skipOnboardingAction(), "/akses-undangan");
+    expect(fromMock).not.toHaveBeenCalled();
   });
 
   it("flag off: reaches the tenant lookup for any signed-in user", async () => {
