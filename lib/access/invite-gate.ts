@@ -21,7 +21,7 @@ export const INVITE_DENIED_MESSAGE =
 
 export const INVITE_ACCESS_PATH = "/akses-undangan";
 
-const EMAIL_PATTERN = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
+const EMAIL_PATTERN = /^[^\s@,*]+@[^\s@,*]+\.[^\s@,*]+$/; // "*" is rejected so a wildcard-looking entry invalidates the list
 const EMAIL_MAX_LENGTH = 254;
 
 export type InviteListFailure = "empty" | "too_many" | "invalid_entry";
