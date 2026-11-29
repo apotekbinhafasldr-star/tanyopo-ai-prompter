@@ -14,6 +14,9 @@ echo "== simulasi handle_new_user"
 P -f "$root/qa/supabase-local/sql/01_handle_new_user_simulation.sql" >/dev/null
 n=0
 for f in "$root"/supabase/migrations/*.sql; do
+  # Guard tenants DBH2 (OBSERVE): prasyaratnya tepat 33 kolom public.tenants (bentuk produksi). Shim lokal hanya meniru sebagian kolom, jadi precheck G1/G2
+  # menolak dengan benar; migrasi ini diuji di harness PG (supabase/tests/tenants-guard) dan tidak relevan untuk alur signup. Hanya yang ini dilewati.
+  case "$(basename "$f")" in 20261129160000_tenants_protected_columns_guard.sql) echo "== lewati $(basename "$f") (prasyarat 33 kolom tenants produksi; diuji di harness tenants-guard)"; continue;; esac
   echo "== migrasi $(basename "$f")"
   P -f "$f" >/dev/null
   n=$((n+1))
