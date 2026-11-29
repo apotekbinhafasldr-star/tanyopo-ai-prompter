@@ -1103,7 +1103,7 @@ describe("launchChannelCampaignAction — Meta flight end_time (launch time + du
 });
 
 describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", () => {
-  const snapshotOf = (p: unknown) => buildCopySnapshot(p) as NonNullable<ReturnType<typeof buildCopySnapshot>>;
+  const snapshotOf = (p: unknown) => ({ ...(buildCopySnapshot(p) as NonNullable<ReturnType<typeof buildCopySnapshot>>), source: "db" as const });
   const approvedWith = (context: unknown) => [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", context }];
   const LEGACY_COPY = { headline: "Kopi Robusta Aceh", primary_text: "Kopi sangrai medium 200 gram", cta: "Lihat" };
 
@@ -1193,8 +1193,18 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
 
   it("a version 2 fingerprint with a non-string hash is refused as a changed copy", async () => {
     harness = buildHarness();
-    fx.approvals = approvedWith({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42 } });
+    fx.approvals = approvedWith({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42, source: "db" } });
     expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /copy iklan berbeda dari yang disetujui/);
+  });
+
+  it.each([
+    ["a v2 snapshot with the right hash but no DB stamp (written while the migration was not applied)", undefined],
+    ["a v2 snapshot whose stamp is not exactly 'db'", "app"],
+    ["a v2 snapshot whose stamp is a non-string", true],
+  ])("%s is refused as not verified by the database, before any side effect", async (_name, source) => {
+    harness = buildHarness();
+    fx.approvals = approvedWith({ copy_snapshot: { ...buildCopySnapshot(LAUNCHABLE_PROPOSAL), ...(source === undefined ? {} : { source }) } });
+    expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
   });
 
   it("valid copy whose fingerprint matches the approval still goes on to the creative, with exactly that copy", async () => {

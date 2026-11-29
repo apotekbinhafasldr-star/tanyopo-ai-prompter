@@ -123,6 +123,9 @@ export function buildCopySnapshot(rawProposal: unknown): CopySnapshot | null {
   return hash ? { version: 2, algorithm: "sha256-netstring", hash } : null;
 }
 
+export const COPY_SNAPSHOT_UNVERIFIED_MESSAGE =
+  "Persetujuan ini belum diverifikasi database (migrasi Approval Guard v2 belum diterapkan saat diajukan). Kembalikan ke Draft, ajukan dan setujui ulang setelah migrasi diterapkan. Tidak ada yang dikirim ke platform.";
+
 export const COPY_CHANGED_MESSAGE =
   "Peluncuran dibatalkan: copy iklan berbeda dari yang disetujui Owner. Ajukan ulang campaign (Kembalikan ke Draft bila perlu) agar Owner menyetujui copy yang sekarang. Tidak ada yang dikirim ke platform.";
 
@@ -145,6 +148,9 @@ export function checkApprovalCopySnapshot(approvalContext: unknown, rawProposal:
   if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, message: COPY_SNAPSHOT_LEGACY_MESSAGE };
   const snap = raw as Record<string, unknown>;
   if (snap.version !== 2 || snap.algorithm !== "sha256-netstring") return { ok: false, message: COPY_SNAPSHOT_LEGACY_MESSAGE };
+  // The DB stamp: only the approvals guard trigger writes source = "db" (it rebuilds the whole context on INSERT and the context is
+  // immutable afterwards). A v2-shaped snapshot without it was written while the migration was not applied (or by a client): not trusted.
+  if (snap.source !== "db") return { ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE };
   const current = copyFingerprintV2(rawProposal);
   if (typeof snap.hash !== "string" || current === null || snap.hash !== current) return { ok: false, message: COPY_CHANGED_MESSAGE };
   return { ok: true };

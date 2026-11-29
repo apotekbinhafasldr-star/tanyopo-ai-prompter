@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   COPY_CHANGED_MESSAGE,
   COPY_SNAPSHOT_LEGACY_MESSAGE,
+  COPY_SNAPSHOT_UNVERIFIED_MESSAGE,
   buildCopySnapshot,
   checkApprovalCopySnapshot,
   copyFingerprintV2,
@@ -59,6 +60,8 @@ describe("copyFingerprintV2: golden vectors shared with the PostgreSQL suite", (
 
 describe("buildCopySnapshot / checkApprovalCopySnapshot: only a matching version 2 snapshot launches", () => {
   const proposal = p("Kopi Robusta", "Rasakan kopi asli, pesan sekarang", "Beli Sekarang");
+  // what the approvals guard trigger stores: the snapshot plus the stamp only the trigger can write
+  const stamped = (x: unknown = proposal) => ({ ...(buildCopySnapshot(x) as object), source: "db" });
 
   it("builds the v2 snapshot the database writes", () => {
     expect(buildCopySnapshot(proposal)).toEqual({
@@ -70,12 +73,12 @@ describe("buildCopySnapshot / checkApprovalCopySnapshot: only a matching version
   });
 
   it("accepts the snapshot of the same copy (also with the extra database stamp)", () => {
-    const ctx = { copy_snapshot: buildCopySnapshot(proposal), guard: { version: 2, source: "db" } };
+    const ctx = { copy_snapshot: stamped(), guard: { version: 2, source: "db" } };
     expect(checkApprovalCopySnapshot(ctx, proposal)).toEqual({ ok: true });
   });
 
   it("refuses a different copy with the changed-copy message", () => {
-    const ctx = { copy_snapshot: buildCopySnapshot(proposal) };
+    const ctx = { copy_snapshot: stamped() };
     expect(checkApprovalCopySnapshot(ctx, { ...proposal, cta: "Lain" })).toEqual({ ok: false, message: COPY_CHANGED_MESSAGE });
     expect(checkApprovalCopySnapshot(ctx, { ...proposal, headline: "" })).toEqual({ ok: false, message: COPY_CHANGED_MESSAGE });
   });
@@ -104,8 +107,25 @@ describe("buildCopySnapshot / checkApprovalCopySnapshot: only a matching version
   });
 
   it("refuses a non-string or wrong hash and an incomplete current copy", () => {
-    expect(checkApprovalCopySnapshot({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42 } }, proposal).ok).toBe(false);
-    expect(checkApprovalCopySnapshot({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: "0".repeat(64) } }, proposal).ok).toBe(false);
-    expect(checkApprovalCopySnapshot({ copy_snapshot: buildCopySnapshot(proposal) }, null).ok).toBe(false);
+    expect(checkApprovalCopySnapshot({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: 42, source: "db" } }, proposal).ok).toBe(false);
+    expect(checkApprovalCopySnapshot({ copy_snapshot: { version: 2, algorithm: "sha256-netstring", hash: "0".repeat(64), source: "db" } }, proposal).ok).toBe(false);
+    expect(checkApprovalCopySnapshot({ copy_snapshot: stamped() }, null).ok).toBe(false);
+  });
+
+  it.each([
+    ["no stamp (written while the migration was not applied)", undefined],
+    ["a stamp that is not exactly db", "app"],
+    ["a stamp of the wrong case", "DB"],
+    ["a non-string stamp", true],
+    ["a null stamp", null],
+  ])("a v2 snapshot with the RIGHT hash but %s is refused as unverified (the client cannot be trusted to write it)", (_name, source) => {
+    const snap = { ...(buildCopySnapshot(proposal) as object), ...(source === undefined ? {} : { source }) };
+    expect(checkApprovalCopySnapshot({ copy_snapshot: snap, guard: { version: 2, source: "db" } }, proposal)).toEqual({ ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE });
+  });
+
+  it("the unverified message is Indonesian, says how to recover and promises no side effect", () => {
+    expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/belum diverifikasi database/);
+    expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/Kembalikan ke Draft.*ajukan dan setujui ulang/);
+    expect(COPY_SNAPSHOT_UNVERIFIED_MESSAGE).toMatch(/Tidak ada yang dikirim ke platform/);
   });
 });

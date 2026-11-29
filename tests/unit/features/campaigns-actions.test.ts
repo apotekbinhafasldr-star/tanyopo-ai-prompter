@@ -192,6 +192,8 @@ describe("submitForApprovalAction — Batch B9 P0-1/P2-2", () => {
     it.each([
       ["matched zero rows (a refused delete is silent)", { error: null, count: 0 }],
       ["failed with an error", { error: { message: "boom" } }],
+      ["returned no count at all (unavailable count is NOT success)", { error: null }],
+      ["matched more than one row", { error: null, count: 2 }],
     ])("rollback that %s is reported, not hidden", async (_n, deleteResult) => {
       currentSupabase = buildSupabase({ ...base, rpcResult: { data: [{ allowed: false, reason: "CAMPAIGN_LIMIT_REACHED" }], error: null }, deleteResult });
       const result = await submitForApprovalAction("c1");

@@ -636,7 +636,8 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
       .eq("status", "PENDING");
     const reservationMessage = describeCampaignReservationBlock(reservationRow?.reason ?? null);
     // The rollback is no longer silent: a refused delete matches zero rows without an error, which would leave an orphaned PENDING.
-    if (removeError || (typeof removedCount === "number" && removedCount !== 1)) {
+    // Fail closed: an unavailable (null/undefined) count is NOT success; only an exact 1 proves the PENDING row is gone.
+    if (removeError || removedCount !== 1) {
       return {
         error: `${reservationMessage} Catatan: approval PENDING yang gagal belum dapat ditarik otomatis. Hubungi admin untuk menutupnya; sampai itu selesai, pengajuan ulang ditolak sebagai sudah diajukan.`,
       };

@@ -7,4 +7,5 @@ import { buildCopySnapshot } from "@/lib/campaigns/copy-guard";
  * through to the guard they actually test.
  */
 export const LAUNCHABLE_PROPOSAL = JSON.parse(JSON.stringify(KOPI_ROBUSTA_IMPROVED)) as Record<string, unknown>;
-export const LAUNCHABLE_COPY_SNAPSHOT = buildCopySnapshot(LAUNCHABLE_PROPOSAL) as NonNullable<ReturnType<typeof buildCopySnapshot>>;
+// `source: "db"` is the stamp only the approvals guard trigger can write; launch trusts nothing without it.
+export const LAUNCHABLE_COPY_SNAPSHOT = { ...(buildCopySnapshot(LAUNCHABLE_PROPOSAL) as NonNullable<ReturnType<typeof buildCopySnapshot>>), source: "db" as const };

@@ -66,12 +66,15 @@ create function ap(p_camp uuid) returns public.prompter_approvals language sql a
 create function seed(p_camp uuid, p_status text) returns uuid language plpgsql as $$
 declare v uuid := gen_random_uuid();
 begin
+  perform set_config('session_replication_role', 'replica', true);   -- FIXTURE ONLY: superuser skips the guard to build rows in a final state
   insert into public.prompter_approvals(id, tenant_id, approval_type, status, resource_type, resource_id, decided_by, decided_at, context)
   values (v, 'a0000000-0000-4000-8000-00000000000a', 'CAMPAIGN_LAUNCH', p_status, 'prompter_master_campaigns', p_camp,
           case when p_status in ('APPROVED','REJECTED') then 'a1000000-0000-4000-8000-0000000000a1'::uuid end,
           case when p_status in ('APPROVED','REJECTED') then now() end,
           jsonb_build_object('copy_snapshot', jsonb_build_object('version', 2, 'algorithm', 'sha256-netstring',
-            'hash', public.prompter_copy_fingerprint_v2((select ai_proposal from public.prompter_master_campaigns where id = p_camp)))));
+            'hash', public.prompter_copy_fingerprint_v2((select ai_proposal from public.prompter_master_campaigns where id = p_camp)), 'source', 'db'),
+            'daily_budget', 50000, 'total_budget', 500000, 'destination_snapshot', public.prompter_approval_destination_snapshot((select ai_proposal from public.prompter_master_campaigns where id = p_camp), null)));
+  perform set_config('session_replication_role', 'origin', true);
   return v;
 end $$;
 
@@ -105,7 +108,7 @@ begin
   -- N8 forged copy snapshot (v1 and a made-up v2 hash) is replaced by the DB hash
   c := camp(ta); r := as_user(ma, ins_sql(c, ta, '{"copy_snapshot":{"version":1,"algorithm":"sha256","hash":"forged"},"guard":{"x":1},"extra":"y"}')); a := ap(c);
   perform chk('N8 forged copy_snapshot/extra keys are replaced by DB-built context', r = 'OK:1'
-    and a.context->'copy_snapshot' = jsonb_build_object('version', 2, 'algorithm', 'sha256-netstring', 'hash', public.prompter_copy_fingerprint_v2(prop()))
+    and a.context->'copy_snapshot' = jsonb_build_object('version', 2, 'algorithm', 'sha256-netstring', 'hash', public.prompter_copy_fingerprint_v2(prop()), 'source', 'db')
     and not (a.context ? 'extra') and a.context->'guard' = '{"version":2,"source":"db"}', a.context::text);
   -- N9 forged destination snapshot differs from the stored destination -> overwritten
   c := camp(ta, 'DRAFT', prop(dest => '{"type":"WEBSITE","value":"https://toko.example/a","link":"https://toko.example/a"}'));
@@ -270,19 +273,159 @@ begin
     and (select status from public.prompter_approvals where id = '11111111-0000-4000-8000-000000000001') = 'APPROVED', r);
   -- P6d a PENDING without a v2 snapshot can never be approved, so an old copy cannot be authorised at approval time either
   c2 := camp(ta, 'AWAITING_APPROVAL');
+  perform set_config('session_replication_role', 'replica', true);   -- FIXTURE: a PENDING row created before the migration (no stamp)
   insert into public.prompter_approvals(tenant_id, approval_type, status, resource_type, resource_id, context)
     values (ta, 'CAMPAIGN_LAUNCH', 'PENDING', 'prompter_master_campaigns', c2, '{"copy_snapshot":{"version":1,"algorithm":"sha256","hash":"x"}}');
+  perform set_config('session_replication_role', 'origin', true);
   r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c2));
   perform chk('P6d approving a row without a v2 snapshot -> approval_campaign_changed (nothing is authorised by approval time)', r like '%approval_campaign_changed%' and (ap(c2)).status = 'PENDING', r);
-  -- P7 trusted server paths (no JWT subject) keep working: service_role and the table owner
-  c2 := gen_random_uuid();
-  r := as_role('service_role', null, ins_sql(c2, ta, '{"k":1}', 'APPROVED', oa));
-  perform chk('P7 service_role (no JWT subject) can still write rows as-is (control for the trusted path)', r = 'OK:1' and (ap(c2)).status = 'APPROVED' and (ap(c2)).decided_by = oa, r);
+  -- P7 trusted server paths (no JWT subject) are NOT a bypass: service_role may submit (forced PENDING, DB-stamped) and close (EXPIRED), never approve
+  c2 := camp(ta, 'AWAITING_APPROVAL');
+  r := as_role('service_role', null, ins_sql(c2, ta, '{"copy_snapshot":{"version":2,"algorithm":"sha256-netstring","hash":"x","source":"db"}}', 'APPROVED', oa));
+  perform chk('P7 service_role INSERT claiming APPROVED/decided_by is stored PENDING with a DB-built stamped context',
+    r = 'OK:1' and (ap(c2)).status = 'PENDING' and (ap(c2)).decided_by is null and (ap(c2)).context->'copy_snapshot'->>'hash' = public.prompter_copy_fingerprint_v2(prop(dest => '{"type":"WEBSITE","value":"https://toko.example/a","link":"https://toko.example/a"}')), r);
+  r := as_role('service_role', null, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c2));
+  perform chk('P7b service_role UPDATE to APPROVED -> approval_trusted_close_only (the service key cannot approve)', r like '%approval_trusted_close_only%' and (ap(c2)).status = 'PENDING', r);
+  r := as_role('service_role', null, format('update public.prompter_approvals set status = %L where resource_id = %L', 'EXPIRED', c2));
+  perform chk('P7c service_role may close a PENDING row (EXPIRED); decided_by stays NULL', r = 'OK:1' and (ap(c2)).status = 'EXPIRED' and (ap(c2)).decided_by is null, r);
+  r := as_role('service_role', null, format('delete from public.prompter_approvals where id = %L', seed(camp(ta, 'AWAITING_APPROVAL'), 'APPROVED')));
+  perform chk('P7d service_role DELETE of an APPROVED row -> approval_delete_forbidden', r like '%approval_delete_forbidden%', r);
+  -- P7e direct superuser/table-owner session (no SET ROLE, as migrations and psql) is also bound by the invariants
+  c2 := camp(ta, 'AWAITING_APPROVAL');
+  insert into public.prompter_approvals(tenant_id, approval_type, status, resource_type, resource_id, decided_by, context)
+    values (ta, 'CAMPAIGN_LAUNCH', 'APPROVED', 'prompter_master_campaigns', c2, oa, '{"k":1}');
+  perform chk('P7e table-owner INSERT claiming APPROVED is stored PENDING and its context is rebuilt', (ap(c2)).status = 'PENDING' and (ap(c2)).decided_by is null and not ((ap(c2)).context ? 'k'), (ap(c2)).context::text);
   -- P8 the migration added exactly three triggers, one policy, one unique partial index on the table
   perform chk('P8 exactly the 3 guard triggers, the DELETE policy and the unique partial index exist on prompter_approvals',
     (select count(*) from pg_trigger where tgrelid = 'public.prompter_approvals'::regclass and not tgisinternal) = 3
     and (select count(*) from pg_policies where tablename = 'prompter_approvals') = 4
     and exists (select 1 from pg_indexes where indexname = 'prompter_approvals_one_active_launch' and indexdef like '%UNIQUE%' and indexdef like '%WHERE%'));
+end $$;
+
+-- ============================ FIX-207-FINAL: NULL identity, forged stamps, approve-time binding, lifecycle ============================
+do $$
+declare ta uuid := 'a0000000-0000-4000-8000-00000000000a'; tb uuid := 'b0000000-0000-4000-8000-00000000000b';
+  oa uuid := 'a1000000-0000-4000-8000-0000000000a1'; ma uuid := 'a3000000-0000-4000-8000-0000000000a3'; ob uuid := 'b1000000-0000-4000-8000-0000000000b1';
+  c uuid; c2 uuid; r text; a public.prompter_approvals; id1 uuid; n int;
+begin
+  -- Z1 authenticated/anon role with NO JWT subject (auth.uid() NULL) is not a trusted caller
+  c := camp(ta);
+  r := as_role('authenticated', null, ins_sql(c, ta));
+  perform chk('Z1 role authenticated with NULL auth.uid() INSERT -> refused (RLS or approval_no_identity), nothing stored', r not like 'OK:%' and (ap(c)).id is null, r);
+  -- Z2 NULL identity cannot be a bypass even when RLS is off (the trigger itself must refuse)
+  alter table public.prompter_approvals disable row level security;
+  r := as_role('authenticated', null, ins_sql(c, ta));
+  id1 := seed(camp(ta, 'AWAITING_APPROVAL'), 'PENDING');
+  r := r || '|' || as_role('authenticated', null, format('update public.prompter_approvals set status = %L where id = %L', 'EXPIRED', id1))
+         || '|' || as_role('authenticated', null, format('delete from public.prompter_approvals where id = %L', id1))
+         || '|' || as_role('anon', null, ins_sql(c, ta));
+  alter table public.prompter_approvals enable row level security;
+  perform chk('Z2 RLS off: authenticated with NULL uid INSERT/UPDATE/DELETE -> approval_no_identity (x3, the trigger fails closed by itself); anon INSERT -> 42501 (no grant)',
+    (length(r) - length(replace(r, 'approval_no_identity', ''))) = 3 * length('approval_no_identity') and r like '%|42501:%' and (ap(c)).id is null and (select status from public.prompter_approvals where id = id1) = 'PENDING', r);
+  -- Z3 NULL fingerprint on both sides is not equality: approve with the stored hash missing, and with the campaign copy emptied
+  c := camp(ta, 'DRAFT'); perform as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL' where id = c;
+  perform set_config('session_replication_role', 'replica', true);
+  update public.prompter_approvals set context = context #- '{copy_snapshot,hash}' where resource_id = c;     -- FIXTURE: hash key missing
+  perform set_config('session_replication_role', 'origin', true);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('Z3 approve when context.copy_snapshot.hash is missing -> approval_campaign_changed (NULL is not "equal")', r like '%approval_campaign_changed%' and (ap(c)).status = 'PENDING', r);
+  c := camp(ta, 'DRAFT'); perform as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL', ai_proposal = ai_proposal - 'headline' where id = c;
+  perform set_config('session_replication_role', 'replica', true);
+  update public.prompter_approvals set context = context #- '{copy_snapshot,hash}' where resource_id = c;
+  perform set_config('session_replication_role', 'origin', true);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('Z3b approve when both the stored hash and the campaign copy are NULL/empty -> approval_campaign_changed', r like '%approval_campaign_changed%' and (ap(c)).status = 'PENDING', r);
+  -- Z4 NULL owner of a decision: a user without a profile (fn_current_role() NULL) cannot approve
+  c := camp(ta, 'AWAITING_APPROVAL'); perform as_user(ma, ins_sql(c, ta));
+  r := as_user('99999999-0000-4000-8000-000000000099', format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('Z4 JWT subject without a user profile (NULL role) cannot decide', r not like 'OK:1%' and (ap(c)).status = 'PENDING', r);
+  -- Z5 NULL tenant/role on INSERT
+  r := as_user('99999999-0000-4000-8000-000000000099', ins_sql(camp(ta), ta));
+  perform chk('Z5 JWT subject without profile cannot submit', r not like 'OK:1%', r);
+  -- Z6 a client cannot write the DB stamp: forged stamps in every shape are replaced at INSERT
+  c := camp(ta);
+  r := as_user(ma, ins_sql(c, ta, '{"copy_snapshot":{"version":2,"algorithm":"sha256-netstring","hash":"FORGED","source":"db"},"guard":{"version":2,"source":"db"}}'));
+  a := ap(c);
+  perform chk('Z6 forged v2+source=db stamp with a wrong hash is overwritten by the real hash at INSERT', r = 'OK:1' and a.context->'copy_snapshot'->>'hash' = public.prompter_copy_fingerprint_v2(prop(dest => '{"type":"WEBSITE","value":"https://toko.example/a","link":"https://toko.example/a"}')), a.context::text);
+  -- Z7 and the context can never be edited afterwards (stamp forgery by UPDATE)
+  r := as_user(oa, format('update public.prompter_approvals set context = jsonb_set(context, ''{copy_snapshot,hash}'', ''"x"'') where resource_id = %L', c))
+    || '|' || as_user(ma, format('update public.prompter_approvals set context = %L::jsonb where resource_id = %L', '{}', c));
+  perform chk('Z7 UPDATE of context (forging/removing the stamp) -> approval_immutable_column (owner) / RLS (marketing)', r like '%approval_immutable_column%|OK:0', r);
+  -- B1 approve-time binding: budget changed after submit
+  c := camp(ta, 'DRAFT'); perform as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL', daily_budget = 99999 where id = c;
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('B1 approve after daily_budget changed -> approval_campaign_changed', r like '%approval_campaign_changed%' and (ap(c)).status = 'PENDING', r);
+  c := camp(ta, 'DRAFT'); perform as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL', total_budget = 1 where id = c;
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('B2 approve after total_budget changed -> approval_campaign_changed', r like '%approval_campaign_changed%', r);
+  -- B3 destination changed after submit
+  c := camp(ta, 'DRAFT'); perform as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL',
+    ai_proposal = jsonb_set(ai_proposal, '{purchase_destination,link}', '"https://evil.example"') where id = c;
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L', 'APPROVED', c));
+  perform chk('B3 approve after purchase_destination changed -> approval_campaign_changed (destination is bound at approve time)', r like '%approval_campaign_changed%', r);
+  -- B4 campaign/tenant binding: an approval cannot be inserted for another tenant's campaign
+  r := as_user(ma, ins_sql(camp(tb), ta));
+  perform chk('B4 INSERT for a campaign of another tenant -> approval_campaign_not_found', r like '%approval_campaign_not_found%', r);
+  -- B5 no UPDATE of resource_id (re-pointing an approval at another campaign)
+  c := camp(ta, 'AWAITING_APPROVAL'); perform as_user(ma, ins_sql(c, ta));
+  r := as_user(oa, format('update public.prompter_approvals set resource_id = %L where resource_id = %L', camp(ta, 'AWAITING_APPROVAL'), c));
+  perform chk('B5 UPDATE resource_id (re-pointing an approval) -> approval_immutable_column', r like '%approval_immutable_column%', r);
+
+  -- M1 matrix state "old app code, migration applied": the OLD app INSERT shape (v1 snapshot, no source) is rebuilt as v2+stamp; old launch then refuses (v1 check)
+  c := camp(ta);
+  r := as_user(ma, ins_sql(c, ta, '{"copy_snapshot":{"version":1,"algorithm":"sha256","hash":"abc"},"daily_budget":50000}'));
+  a := ap(c);
+  perform chk('M1 old-app-shaped INSERT (v1 snapshot) after the migration is stored as v2 + source=db (old launch code fails closed on version)',
+    r = 'OK:1' and a.context->'copy_snapshot'->>'version' = '2' and a.context->'copy_snapshot'->>'source' = 'db', a.context::text);
+
+  -- L full lifecycle: submit -> cancel -> resubmit -> approve -> schedule -> recovery -> resubmit -> reject -> resubmit -> delete draft closes pending
+  c := camp(ta, 'DRAFT');
+  r := as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL' where id = c;
+  perform chk('L1 submit: PENDING + campaign AWAITING_APPROVAL', r = 'OK:1' and (ap(c)).status = 'PENDING', r);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L and status = %L', 'EXPIRED', c, 'PENDING'));
+  update public.prompter_master_campaigns set status = 'DRAFT' where id = c;
+  perform chk('L2 cancel: PENDING -> EXPIRED and the campaign goes back to DRAFT', r = 'OK:1' and (select count(*) from public.prompter_approvals where resource_id = c and status = 'EXPIRED') = 1, r);
+  r := as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL' where id = c;
+  perform chk('L3 resubmit after cancel is allowed (EXPIRED does not hold the unique slot)', r = 'OK:1', r);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L and status = %L', 'APPROVED', c, 'PENDING'));
+  perform chk('L4 owner approves: APPROVED, decided_by = owner', r = 'OK:1' and (select decided_by from public.prompter_approvals where resource_id = c and status = 'APPROVED') = oa, r);
+  update public.prompter_master_campaigns set status = 'SCHEDULED' where id = c;
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L and status = %L', 'EXPIRED', c, 'APPROVED'));
+  update public.prompter_master_campaigns set status = 'DRAFT' where id = c;
+  perform chk('L5 recovery: APPROVED -> EXPIRED (owner) and the campaign returns to DRAFT', r = 'OK:1' and (select count(*) from public.prompter_approvals where resource_id = c and status = 'EXPIRED') = 2, r);
+  r := as_user(ma, ins_sql(c, ta));
+  update public.prompter_master_campaigns set status = 'AWAITING_APPROVAL' where id = c;
+  r := r || '|' || as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L and status = %L', 'REJECTED', c, 'PENDING'));
+  perform chk('L6 resubmit then reject: REJECTED is terminal', r = 'OK:1|OK:1', r);
+  r := as_user(oa, format('update public.prompter_approvals set status = %L where resource_id = %L and status = %L', 'APPROVED', c, 'REJECTED'));
+  perform chk('L7 REJECTED cannot be revived', r like '%approval_transition_invalid%' or r = 'OK:0', r);
+  update public.prompter_master_campaigns set status = 'DRAFT' where id = c;
+  r := as_user(ma, ins_sql(c, ta));
+  perform chk('L8 resubmit after REJECTED is allowed', r = 'OK:1', r);
+  -- L9 rollback of a failed submit: the submitter deletes its own PENDING (count 1); a second delete matches 0 rows (count 0 = failure in the app)
+  r := as_user(ma, format('delete from public.prompter_approvals where resource_id = %L and status = %L', c, 'PENDING'))
+    || '|' || as_user(ma, format('delete from public.prompter_approvals where resource_id = %L and status = %L', c, 'PENDING'));
+  perform chk('L9 submit rollback: own PENDING deleted (1 row), nothing left to delete the second time (0 rows)', r = 'OK:1|OK:0', r);
+
+  -- T tenant removal (ON DELETE CASCADE) still works with the delete guard
+  insert into public.tenants(id) values ('c0000000-0000-4000-8000-00000000000c');
+  perform set_config('session_replication_role', 'replica', true);
+  insert into public.prompter_approvals(tenant_id, approval_type, status, resource_type, resource_id, decided_at, context)
+    values ('c0000000-0000-4000-8000-00000000000c', 'CAMPAIGN_LAUNCH', 'APPROVED', 'prompter_master_campaigns', gen_random_uuid(), now(), '{}');
+  perform set_config('session_replication_role', 'origin', true);
+  begin
+    delete from public.tenants where id = 'c0000000-0000-4000-8000-00000000000c';
+    perform chk('T1 deleting a tenant cascades to its APPROVED approvals (the guard does not block the cascade)', not exists (select 1 from public.prompter_approvals where tenant_id = 'c0000000-0000-4000-8000-00000000000c'));
+  exception when others then
+    perform chk('T1 deleting a tenant cascades to its APPROVED approvals (the guard does not block the cascade)', false, sqlstate || ':' || sqlerrm);
+  end;
 end $$;
 
 select case when ok then 'PASS ' else 'FAIL ' end || n || case when ok then '' else '  -> ' || coalesce(detail, '') end from chk_r order by seq;

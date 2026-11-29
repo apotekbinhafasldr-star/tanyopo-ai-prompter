@@ -12,6 +12,7 @@ const read = (f: string) => readFileSync(path.join(root, f), "utf-8");
 const NAME = "20261128220000_prompter_approval_guard_v2";
 const MIG = `supabase/migrations/${NAME}.sql`;
 const DOWN = `supabase/rollback/${NAME}.down.sql`;
+const REOPEN = `supabase/rollback/${NAME}.down-reopen-grants.sql`;
 const code = (s: string) => s.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");
 const flat = (s: string) => code(s).replace(/\s+/g, " ");
 const up = flat(read(MIG));
@@ -38,6 +39,7 @@ describe("Approval Guard v2 migration: scope", () => {
   it("creates only prompter_* objects; the shared fn_current_* helpers are called, never created, altered or dropped", () => {
     const fns = [...up.matchAll(/create or replace function public\.([a-z0-9_]+)/g)].map((m) => m[1]).sort();
     expect(fns).toEqual([
+      "prompter_approval_destination_snapshot",
       "prompter_approvals_guard_delete",
       "prompter_approvals_guard_insert",
       "prompter_approvals_guard_update",
@@ -71,6 +73,7 @@ describe("Approval Guard v2 migration: guard properties", () => {
       expect(up).toContain(`revoke all on function public.${f}() from public, anon, authenticated;`);
     }
     expect(up).toContain("revoke all on function public.prompter_copy_fingerprint_v2(jsonb) from public, anon, authenticated;");
+    expect(up).toContain("revoke all on function public.prompter_approval_destination_snapshot(jsonb, jsonb) from public, anon, authenticated;");
     expect(up).not.toMatch(/grant execute on function/);
   });
 
@@ -102,7 +105,12 @@ describe("Approval Guard v2 migration: guard properties", () => {
     expect(up).toContain("(old.status = 'PENDING' and new.status in ('APPROVED', 'REJECTED', 'EXPIRED')) or (old.status = 'APPROVED' and new.status = 'EXPIRED')");
     expect(up).toContain("if public.fn_current_role() is distinct from 'owner' then raise exception 'approval_owner_only'");
     expect(up).toContain("new.decided_by := v_uid;");
-    expect(up).toContain("v_camp.status <> 'AWAITING_APPROVAL'");
+    expect(up).toContain("v_camp.status is distinct from 'AWAITING_APPROVAL'");
+    // approve-time binding is fail-closed: a missing hash, stamp, budget or destination can never compare as equal
+    expect(up).toContain("v_hash is null");
+    expect(up).toContain("(new.context -> 'copy_snapshot' ->> 'source') is distinct from 'db'");
+    expect(up).toContain("is distinct from v_camp.daily_budget");
+    expect(up).toContain("is distinct from v_camp.total_budget");
     expect(up).toContain("(new.context -> 'copy_snapshot' ->> 'version') is distinct from '2'");
   });
 
@@ -113,21 +121,43 @@ describe("Approval Guard v2 migration: guard properties", () => {
   });
 });
 
+describe("Approval Guard v2: NULL identity is never a bypass", () => {
+  it("no trigger returns early on a NULL auth.uid(); every one refuses an untrusted NULL identity and the trusted path stays bound by invariants", () => {
+    expect(up).not.toMatch(/if v_uid is null then return new/);
+    expect(up).not.toMatch(/auth\.uid\(\) is null then return/);
+    expect((up.match(/raise exception 'approval_no_identity'/g) ?? []).length).toBe(3);
+    expect((up.match(/v_uid is null and v_role not in \('none', '', 'postgres', 'supabase_admin', 'service_role'\)/g) ?? []).length).toBe(3);
+    expect(up).toContain("raise exception 'approval_trusted_close_only'");
+    expect(up).toContain("new.status := 'PENDING';");
+    // the stamp is written in exactly one place, inside the INSERT trigger
+    expect((up.match(/'source', 'db'/g) ?? []).length).toBe(2);
+  });
+});
+
 describe("Approval Guard v2 rollback", () => {
-  it("drops exactly what the migration created, idempotently, and restores the grants", () => {
+  it("drops exactly what the migration created, idempotently, and does NOT reopen the revoked rights", () => {
     for (const t of ["insert", "update", "delete"]) {
       expect(down).toContain(`drop trigger if exists prompter_approvals_guard_${t}_trg on public.prompter_approvals;`);
       expect(down).toContain(`drop function if exists public.prompter_approvals_guard_${t}();`);
     }
     expect(down).toContain("drop function if exists public.prompter_copy_fingerprint_v2(jsonb);");
+    expect(down).toContain("drop function if exists public.prompter_approval_destination_snapshot(jsonb, jsonb);");
     expect(down).toContain("drop index if exists public.prompter_approvals_one_active_launch;");
     expect(down).toContain('drop policy if exists "Pengaju mencabut approval PENDING sendiri" on public.prompter_approvals;');
-    expect(down).toContain("grant truncate, trigger, references on table public.prompter_approvals to anon, authenticated;");
-    expect(down).toContain("grant insert, update, delete on table public.prompter_approvals to anon;");
+    // the default rollback must never grant anything (#190 pattern: a revoked right stays revoked)
+    expect(down).not.toMatch(/\bgrant\b/);
+  });
+
+  it("the pre-migration grants come back only through a separate, explicitly named opt-in file", () => {
+    const reopen = flat(read(REOPEN));
+    expect(reopen).toContain("grant truncate, trigger, references on table public.prompter_approvals to anon, authenticated;");
+    expect(reopen).toContain("grant insert, update, delete on table public.prompter_approvals to anon;");
+    expect(reopen).not.toMatch(/drop |create |alter /);
+    expect(read(REOPEN)).toMatch(/OPT-IN, BERBAHAYA/);
   });
 
   it("plain SQL without psql meta-commands", () => {
-    for (const f of [MIG, DOWN]) expect(read(f).split("\n").filter((l) => /^\s*\\/.test(l))).toEqual([]);
+    for (const f of [MIG, DOWN, REOPEN]) expect(read(f).split("\n").filter((l) => /^\s*\\/.test(l))).toEqual([]);
   });
 });
 

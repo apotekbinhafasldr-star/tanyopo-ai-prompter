@@ -12,7 +12,7 @@ done
 case "${PGDATABASE:-}" in *supabase*|*prod*|*umkmpro*) echo "REFUSED: PGDATABASE looks like a shared database" >&2; exit 2;; esac
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../../.." && pwd)"
 M=20261128220000_prompter_approval_guard_v2
-UP="$root/supabase/migrations/$M.sql"; DOWN="$root/supabase/rollback/$M.down.sql"
+UP="$root/supabase/migrations/$M.sql"; DOWN="$root/supabase/rollback/$M.down.sql"; REOPEN="$root/supabase/rollback/$M.down-reopen-grants.sql"
 PHASE2="$root/supabase/migrations/20260829095447_prompter_phase2_schema.sql"
 PS() { PGOPTIONS="-c client_min_messages=warning" psql -h "$HOST" -p "$PORT" -U "$USER_" -X -q "$@"; }
 P() { PS -v ON_ERROR_STOP=1 "$@"; }
@@ -51,7 +51,7 @@ P -d ag_a -f "$UP" >/dev/null && P -d ag_a -f "$UP" >/dev/null && pass "migratio
 after_rows=$(PA -d ag_a -c "select md5(string_agg(t::text, '|' order by id)) from public.prompter_approvals t")
 [ "$before_rows" = "$after_rows" ] && pass "legacy rows are byte-identical after the migration (no UPDATE/DELETE)" || bad "legacy rows changed"
 PA -d ag_a -c "$CATALOG" > "$W/cat_after.txt"
-extra=$(diff "$W/cat_before.txt" "$W/cat_after.txt" | grep '^[<>]' | grep -v -E 'prompter_approvals|prompter_copy_fingerprint_v2|prompter_approvals_guard_' || true)
+extra=$(diff "$W/cat_before.txt" "$W/cat_after.txt" | grep '^[<>]' | grep -v -E 'prompter_approvals|prompter_copy_fingerprint_v2|prompter_approval_destination_snapshot|prompter_approvals_guard_' || true)
 [ -z "$extra" ] && pass "P8 catalog diff: only prompter_approvals objects and prompter_copy_fingerprint_v2/guard functions changed" || { bad "P8 unexpected catalog change"; echo "$extra"; }
 diff "$W/cat_before.txt" "$W/cat_after.txt" | grep '^>' | grep -q 'grant:' && bad "grants of other tables changed" || pass "no grant of any other table changed"
 
@@ -74,10 +74,12 @@ if bash "$here/concurrency.sh" ag_c >"$W/conc.txt" 2>&1; then cat "$W/conc.txt" 
 mk ag_r; P -d ag_r -c "$LEG" >/dev/null; P -d ag_r -f "$UP" >/dev/null
 P -d ag_r -f "$DOWN" >/dev/null && P -d ag_r -f "$DOWN" >/dev/null && pass "rollback runs and is idempotent" || bad "rollback"
 [ "$(PA -d ag_r -c "select count(*) from pg_trigger where tgrelid='public.prompter_approvals'::regclass and not tgisinternal")" = 0 ] && \
-[ "$(PA -d ag_r -c "select to_regprocedure('public.prompter_copy_fingerprint_v2(jsonb)') is null and not exists (select 1 from pg_indexes where indexname='prompter_approvals_one_active_launch') and not exists (select 1 from pg_policies where policyname like 'Pengaju mencabut%')")" = t ] && pass "rollback removes every object the migration added" || bad "rollback left objects"
-[ "$(PA -d ag_r -c "select has_table_privilege('authenticated','public.prompter_approvals','TRUNCATE') and has_table_privilege('anon','public.prompter_approvals','INSERT')")" = t ] && pass "rollback restores the previous grants" || bad "rollback grants"
+[ "$(PA -d ag_r -c "select to_regprocedure('public.prompter_copy_fingerprint_v2(jsonb)') is null and to_regprocedure('public.prompter_approval_destination_snapshot(jsonb,jsonb)') is null and not exists (select 1 from pg_indexes where indexname='prompter_approvals_one_active_launch') and not exists (select 1 from pg_policies where policyname like 'Pengaju mencabut%')")" = t ] && pass "rollback removes every object the migration added" || bad "rollback left objects"
+[ "$(PA -d ag_r -c "select has_table_privilege('authenticated','public.prompter_approvals','TRUNCATE') or has_table_privilege('authenticated','public.prompter_approvals','TRIGGER') or has_table_privilege('authenticated','public.prompter_approvals','REFERENCES') or has_table_privilege('anon','public.prompter_approvals','INSERT') or has_table_privilege('anon','public.prompter_approvals','UPDATE') or has_table_privilege('anon','public.prompter_approvals','DELETE')")" = f ] && pass "rollback does NOT reopen the revoked rights (TRUNCATE/TRIGGER/REFERENCES, anon DML stay closed)" || bad "rollback reopened rights"
 [ "$(PA -d ag_r -c "select count(*) from public.prompter_approvals")" = 3 ] && pass "rollback leaves rows alone" || bad "rollback changed rows"
 P -d ag_r -f "$UP" >/dev/null && pass "migration re-applies after a rollback" || bad "re-apply after rollback"
+mk ag_o; P -d ag_o -f "$UP" >/dev/null; P -d ag_o -f "$REOPEN" >/dev/null && P -d ag_o -f "$REOPEN" >/dev/null && \
+  [ "$(PA -d ag_o -c "select has_table_privilege('authenticated','public.prompter_approvals','TRUNCATE') and has_table_privilege('anon','public.prompter_approvals','INSERT')")" = t ] && pass "the explicit opt-in file restores the pre-migration grants (and is idempotent)" || bad "reopen-grants file"
 
 # 5) negative controls: the suite must FAIL when a guard is removed (a green run has to mean something)
 for guard in "drop trigger prompter_approvals_guard_insert_trg on public.prompter_approvals" \
