@@ -256,6 +256,11 @@
       "file": "20261128220000_prompter_approval_guard_v2.sql",
       "group": "approval",
       "reason": "Approval Guard v2: trigger, indeks unik parsial, kebijakan DELETE, dan pencabutan hak pada prompter_approvals (hash copy v2 dihitung DB); belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
+    },
+    {
+      "file": "20261129160000_tenants_protected_columns_guard.sql",
+      "group": "tenants-guard",
+      "reason": "Guard OBSERVE kolom paket/langganan/referral pada public.tenants (tabel BERSAMA LINOE/UMKMpro/PUBLOE): satu fungsi dan satu trigger, prasyarat 33 kolom; belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
     }
   ],
   "forbidden": {
