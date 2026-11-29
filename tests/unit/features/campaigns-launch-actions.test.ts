@@ -1214,7 +1214,7 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
     ["a guard_version that is a string", "2"],
   ])("%s is refused before any side effect", async (_name, guard_version) => {
     harness = buildHarness();
-    fx.approvals = [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }];
+    fx.approvals = [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version: guard_version as number | null, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }];
     expectRefusedBeforeAnySideEffect(await launchChannelCampaignAction("cc1"), /belum diverifikasi database.*Kembalikan ke Draft.*ajukan dan setujui ulang/);
   });
 
