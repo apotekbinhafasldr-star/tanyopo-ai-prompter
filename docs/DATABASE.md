@@ -139,6 +139,10 @@ Migration: `supabase/migrations/20260829095447_prompter_phase2_schema.sql`. Same
 | `prompter_conversions` | Conversion events. Phase 2 supports manual entry only (`source` defaults to `'manual'`) via the Analytics page's "Catat Konversi" form — there's no ad-platform conversion API or UMKMpro bridge yet (Phase 4). | owner/marketing |
 | `prompter_attributions` | Attribution schema (`LAST_CLICK`/`FIRST_CLICK`/`MANUAL`/`UMKMPRO_VERIFIED` models). Modeled now so a future attribution engine doesn't need a schema migration on launch day — **no code path writes to this table yet**. | owner/marketing |
 
+### Approval Guard v2 (migration `20261128220000`, NOT applied until the Founder approves a production apply)
+
+`prompter_approvals` gets database-side guards: INSERT only creates `PENDING` rows (tenant, requester and, for `CAMPAIGN_LAUNCH`, budget, destination snapshot and copy hash are rebuilt from the campaign row), UPDATE may only change `status`/`reason` (PENDING to APPROVED/REJECTED/EXPIRED, APPROVED to EXPIRED, Owner only, `decided_by` filled by the database, APPROVED only for the copy that was submitted), DELETE only removes the requester's own PENDING row, one active (PENDING/APPROVED) `CAMPAIGN_LAUNCH` per campaign, and TRUNCATE/TRIGGER/REFERENCES are revoked from `anon`/`authenticated`. The copy hash is `prompter_copy_fingerprint_v2` (netstring of UTF-8 byte lengths, built-in sha256), identical to `copyFingerprintV2` in `lib/campaigns/copy-guard.ts`. The launch accepts only a version 2 snapshot; approvals made before this change are never upgraded and are refused at launch. Deploy the application first, then the migration. Tests: `supabase/tests/approval-guard/`.
+
 ### Campaign status machine (Phase 2)
 
 ```

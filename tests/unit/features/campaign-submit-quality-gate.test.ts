@@ -488,6 +488,6 @@ describe("submitForApprovalAction — required active copy and the reduced check
     expect((await submitForApprovalAction("c1")).error).toBeNull();
     const context = (currentSupabase.approvalInsert.mock.calls[0] as unknown as [{ context: Record<string, unknown> }])[0].context;
     expect(context.copy_snapshot).toEqual(buildCopySnapshot(KOPI_ROBUSTA_IMPROVED));
-    expect(context.copy_snapshot).toMatchObject({ version: 1, algorithm: "sha256" });
+    expect(context.copy_snapshot).toMatchObject({ version: 2, algorithm: "sha256-netstring" });
   });
 });

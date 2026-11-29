@@ -37,7 +37,8 @@ vi.mock("@/services/channel-campaigns", () => ({
  */
 function buildSupabase(opts: {
   campaign: { id: string; status: string; daily_budget: number | null; total_budget: number | null; currency: string };
-  approvalInsertError?: { message: string } | null;
+  approvalInsertError?: { message: string; code?: string } | null;
+  deleteResult?: { error: { message: string } | null; count?: number };
   rpcResult: { data: unknown; error: { message: string } | null };
 }) {
   // The campaign needs complete active copy to be submittable (submit refuses a missing/blank headline, primary_text or cta).
@@ -50,7 +51,7 @@ function buildSupabase(opts: {
   const campaignSelect = vi.fn(() => ({ eq: campaignEq1 }));
 
   const approvalInsert = vi.fn(async () => ({ error: opts.approvalInsertError ?? null }));
-  const deleteEq4 = vi.fn(async () => ({ error: null }));
+  const deleteEq4 = vi.fn(async () => opts.deleteResult ?? { error: null, count: 1 });
   const deleteEq3 = vi.fn(() => ({ eq: deleteEq4 }));
   const deleteEq2 = vi.fn(() => ({ eq: deleteEq3 }));
   const deleteEq1 = vi.fn(() => ({ eq: deleteEq2 }));
@@ -155,5 +156,49 @@ describe("submitForApprovalAction — Batch B9 P0-1/P2-2", () => {
 
     expect(result.error).toMatch(/sudah diajukan/i);
     expect(currentSupabase.rpc).not.toHaveBeenCalled();
+  });
+
+  describe("Approval Guard v2: honest errors and a checked rollback", () => {
+    const base = {
+      campaign: draftCampaign,
+      rpcResult: { data: [{ allowed: true, reason: null }], error: null },
+    };
+
+    it.each([
+      ["the unique index (second submit)", { code: "23505", message: 'duplicate key value violates unique constraint "prompter_approvals_one_active_launch"' }, /sudah diajukan sebelumnya/],
+      ["a guard refusal for incomplete copy", { code: "P0001", message: "approval_copy_incomplete" }, /Teks iklan belum lengkap/],
+      ["a guard refusal for a campaign that left DRAFT", { code: "P0001", message: "approval_campaign_status" }, /berstatus Draft/],
+      ["a guard refusal for a role", { code: "42501", message: "approval_role" }, /tidak diizinkan/],
+    ])("%s is reported with its own message and the reservation is never attempted", async (_n, approvalInsertError, expected) => {
+      currentSupabase = buildSupabase({ ...base, approvalInsertError });
+      const result = await submitForApprovalAction("c1");
+      expect(result.error).toMatch(expected);
+      expect(currentSupabase.rpc).not.toHaveBeenCalled();
+    });
+
+    it("an unknown insert error keeps the generic message", async () => {
+      currentSupabase = buildSupabase({ ...base, approvalInsertError: { message: "connection reset" } });
+      expect((await submitForApprovalAction("c1")).error).toBe("Gagal mengajukan campaign untuk persetujuan.");
+    });
+
+    it("rollback of a failed reservation removes exactly one PENDING row and the message stays the plain reservation message", async () => {
+      currentSupabase = buildSupabase({ ...base, rpcResult: { data: [{ allowed: false, reason: "CAMPAIGN_LIMIT_REACHED" }], error: null } });
+      const result = await submitForApprovalAction("c1");
+      expect(result.error).toMatch(/batas jumlah campaign aktif/i);
+      expect(result.error).not.toMatch(/belum dapat ditarik/);
+      expect(currentSupabase.approvalDelete).toHaveBeenCalledWith({ count: "exact" });
+    });
+
+    it.each([
+      ["matched zero rows (a refused delete is silent)", { error: null, count: 0 }],
+      ["failed with an error", { error: { message: "boom" } }],
+      ["returned no count at all (unavailable count is NOT success)", { error: null }],
+      ["matched more than one row", { error: null, count: 2 }],
+    ])("rollback that %s is reported, not hidden", async (_n, deleteResult) => {
+      currentSupabase = buildSupabase({ ...base, rpcResult: { data: [{ allowed: false, reason: "CAMPAIGN_LIMIT_REACHED" }], error: null }, deleteResult });
+      const result = await submitForApprovalAction("c1");
+      expect(result.error).toMatch(/batas jumlah campaign aktif/i);
+      expect(result.error).toMatch(/approval PENDING yang gagal belum dapat ditarik otomatis/);
+    });
   });
 });

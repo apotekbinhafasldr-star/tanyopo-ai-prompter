@@ -36,6 +36,8 @@ export interface FakeDbOptions {
   denyWhen?: (ctx: { table: string; op: string }) => boolean;
   /** Column defaults the real table would fill on INSERT (id, status, created_at...). `n` counts inserts per table. */
   insertDefaults?: Record<string, (n: number) => Row>;
+  /** What a BEFORE INSERT trigger would do to the row (e.g. the approvals guard rebuilding and stamping context). */
+  transformInsert?: Record<string, (row: Row) => Row>;
 }
 
 export interface FakeDb {
@@ -86,7 +88,8 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       }
       if (op === "insert") {
         const n = (insertCounts[table] = (insertCounts[table] ?? 0) + 1);
-        rows.push({ ...(options.insertDefaults?.[table]?.(n) ?? {}), ...(payload as Row) });
+        const incoming = { ...(options.insertDefaults?.[table]?.(n) ?? {}), ...(payload as Row) };
+        rows.push(options.transformInsert?.[table]?.(incoming) ?? incoming);
         entry.matched = 1;
         return { data: null, error: null };
       }
@@ -102,7 +105,7 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       }
       if (op === "delete") {
         tables[table] = rows.filter((r) => !hit.includes(r));
-        return { data: returning ? hit.map((r) => ({ id: r.id })) : null, error: null };
+        return { data: returning ? hit.map((r) => ({ id: r.id })) : null, error: null, count: hit.length };
       }
       if (single) {
         if (hit.length === 1) return { data: { ...hit[0] }, error: null };

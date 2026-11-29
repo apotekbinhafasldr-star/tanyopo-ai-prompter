@@ -12,6 +12,7 @@ import {
 } from "@/services/channel-campaigns";
 import { evaluateApprovalDestination } from "@/services/destination-integrity";
 import { ownHostsFromProcessEnv } from "@/lib/campaigns/purchase-destination";
+import { describeApprovalGuardError } from "@/lib/campaigns/approval-guard-errors";
 import { getConnector } from "@/lib/connectors/get-connector";
 import { CHANNEL_TO_CONNECTOR } from "@/lib/connectors/channel-map";
 import { decryptToken } from "@/lib/crypto/token-cipher";
@@ -135,8 +136,12 @@ export async function decideApprovalAction(
 
   if (updateApprovalError) {
     // The write may or may not have been applied: never report success, and do
-    // not touch the campaign.
-    return { error: "Gagal menyimpan keputusan. Muat ulang halaman dan periksa status approval sebelum mencoba lagi." };
+    // not touch the campaign. A refusal by the database guard (Approval Guard v2) is a definite "not applied" with a known reason.
+    return {
+      error:
+        describeApprovalGuardError(updateApprovalError) ??
+        "Gagal menyimpan keputusan. Muat ulang halaman dan periksa status approval sebelum mencoba lagi.",
+    };
   }
 
   if (!Array.isArray(decidedRows) || decidedRows.length !== 1) {

@@ -60,6 +60,7 @@ import {
   readStoredDestination,
   resolveOwnHostsFromEnv,
 } from "@/lib/campaigns/purchase-destination";
+import { describeApprovalGuardError } from "@/lib/campaigns/approval-guard-errors";
 
 export interface CampaignActionState {
   error: string | null;
@@ -790,7 +791,8 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
   });
 
   if (approvalError) {
-    return { error: "Gagal mengajukan campaign untuk persetujuan." };
+    // The database guard (Approval Guard v2) and the unique index answer with short codes: show the honest reason.
+    return { error: describeApprovalGuardError(approvalError) ?? "Gagal mengajukan campaign untuk persetujuan." };
   }
 
   const { data: reservationRows, error: reservationError } = await supabase.rpc(
@@ -805,14 +807,22 @@ export async function submitForApprovalAction(campaignId: string): Promise<Campa
     // The cap check failed after the approval row was already created —
     // remove it so no PENDING approval is left pointing at a campaign that
     // never actually left DRAFT.
-    await supabase
+    const { error: removeError, count: removedCount } = await supabase
       .from("prompter_approvals")
-      .delete()
+      .delete({ count: "exact" })
       .eq("tenant_id", session.tenantId)
       .eq("resource_type", "prompter_master_campaigns")
       .eq("resource_id", campaignId)
       .eq("status", "PENDING");
-    return { error: describeCampaignReservationBlock(reservationRow?.reason ?? null) };
+    const reservationMessage = describeCampaignReservationBlock(reservationRow?.reason ?? null);
+    // The rollback is no longer silent: a refused delete matches zero rows without an error, which would leave an orphaned PENDING.
+    // Fail closed: an unavailable (null/undefined) count is NOT success; only an exact 1 proves the PENDING row is gone.
+    if (removeError || removedCount !== 1) {
+      return {
+        error: `${reservationMessage} Catatan: approval PENDING yang gagal belum dapat ditarik otomatis. Hubungi admin untuk menutupnya; sampai itu selesai, pengajuan ulang ditolak sebagai sudah diajukan.`,
+      };
+    }
+    return { error: reservationMessage };
   }
 
   // Mirror onto the channel rows: tenant-scoped and only DRAFT -> AWAITING_APPROVAL.

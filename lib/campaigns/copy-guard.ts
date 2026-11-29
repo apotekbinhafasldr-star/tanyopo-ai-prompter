@@ -88,40 +88,83 @@ export const REDUCED_LAUNCH_MESSAGE =
 
 export const COPY_SNAPSHOT_KEY = "copy_snapshot";
 
+/**
+ * Snapshot v2 (Approval Guard v2). The hash is computed AND verified authoritatively by the database
+ * (public.prompter_copy_fingerprint_v2, supabase/migrations/20261128220000_prompter_approval_guard_v2.sql);
+ * this module must produce the identical value. Golden vectors are pinned in BOTH test suites
+ * (tests/unit/lib/copy-fingerprint-v2.test.ts and supabase/tests/approval-guard/tests.sql).
+ *
+ * Canonical form (unambiguous): for headline, primary_text, cta in this order, `<UTF-8 byte length>:<text>`, concatenated with
+ * nothing in between, then SHA-256 as lowercase hex. A boundary cannot be shifted by the content of a field:
+ * ("ab","c","d") -> "2:ab1:c1:d" differs from ("a","bc","d") -> "1:a2:bc1:d".
+ */
 export interface CopySnapshot {
-  version: 1;
-  algorithm: "sha256";
+  version: 2;
+  algorithm: "sha256-netstring";
   hash: string;
 }
 
-/** Exact strings (no trimming, no normalisation): any edit of headline, primary_text or cta changes the hash. */
-export function copyFingerprint(rawProposal: unknown): string | null {
+/** SQL `btrim` removes only U+0020, so "blank" here means only spaces (NOT String.trim): both sides must agree on null. */
+const isBlank = (s: string): boolean => /^ *$/.test(s);
+
+/** Exact strings (no trimming, no normalisation): any edit of headline, primary_text or cta changes the hash. Null when incomplete. */
+export function copyFingerprintV2(rawProposal: unknown): string | null {
   if (rawProposal === null || typeof rawProposal !== "object" || Array.isArray(rawProposal)) return null;
   const p = rawProposal as Record<string, unknown>;
   const { headline, primary_text: primaryText, cta } = p;
   if (typeof headline !== "string" || typeof primaryText !== "string" || typeof cta !== "string") return null;
-  return createHash("sha256").update(JSON.stringify([headline, primaryText, cta])).digest("hex");
+  if (isBlank(headline) || isBlank(primaryText) || isBlank(cta)) return null;
+  const canonical = [headline, primaryText, cta].map((s) => `${Buffer.byteLength(s, "utf8")}:${s}`).join("");
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
 export function buildCopySnapshot(rawProposal: unknown): CopySnapshot | null {
-  const hash = copyFingerprint(rawProposal);
-  return hash ? { version: 1, algorithm: "sha256", hash } : null;
+  const hash = copyFingerprintV2(rawProposal);
+  return hash ? { version: 2, algorithm: "sha256-netstring", hash } : null;
 }
 
-export const COPY_CHANGED_MESSAGE =
-  "Peluncuran dibatalkan: copy iklan berbeda dari yang disetujui Owner, atau persetujuan ini dibuat sebelum copy dicatat. Ajukan ulang campaign (Kembalikan ke Draft bila perlu) agar Owner menyetujui copy yang sekarang. Tidak ada yang dikirim ke platform.";
+export const COPY_SNAPSHOT_UNVERIFIED_MESSAGE =
+  "Persetujuan ini belum diverifikasi database (migrasi Approval Guard v2 belum diterapkan saat diajukan). Kembalikan ke Draft, ajukan dan setujui ulang setelah migrasi diterapkan. Tidak ada yang dikirim ke platform.";
 
-/** Compares the approval's recorded copy fingerprint with the proposal that would be launched. Missing = refused. */
+/** The launch could not even read the database proof (guard_version): the Approval Guard v2 migration is not applied (or approvals are locked). */
+export const APPROVAL_GUARD_NOT_ACTIVE_MESSAGE =
+  "Pemeriksaan keamanan persetujuan belum aktif di database (migrasi Approval Guard v2 belum diterapkan). Peluncuran dibatalkan; tidak ada yang dikirim ke platform. Hubungi admin untuk menerapkan migrasi, lalu coba lagi.";
+
+export const COPY_CHANGED_MESSAGE =
+  "Peluncuran dibatalkan: copy iklan berbeda dari yang disetujui Owner. Ajukan ulang campaign (Kembalikan ke Draft bila perlu) agar Owner menyetujui copy yang sekarang. Tidak ada yang dikirim ke platform.";
+
+/**
+ * Shown for an approval whose copy snapshot is absent or is not version 2 (every approval made before Approval Guard v2). Such an
+ * approval is never upgraded or trusted: the copy it covers was never recorded in a form the database verified.
+ */
+export const COPY_SNAPSHOT_LEGACY_MESSAGE =
+  'Peluncuran dibatalkan: persetujuan ini dibuat sebelum copy dicatat dengan snapshot copy versi 2 yang diverifikasi database, sehingga copy yang disetujui Owner tidak dapat dibuktikan. Persetujuan lama tidak diubah otomatis. Buka halaman campaign: pilih "Kembalikan ke Draft" (jika sudah Terjadwal) atau "Batalkan pengajuan" (jika menunggu persetujuan), tinjau copy-nya, lalu ajukan dan setujui ulang. Tidak ada yang dikirim ke platform.';
+
+/**
+ * Compares the approval's recorded copy fingerprint with the proposal that would be launched. Fail closed: only a version 2
+ * snapshot whose hash equals the current copy passes. Missing or older snapshots, a malformed one, or an incomplete current copy are refused.
+ */
+/**
+ * The DB proof: approvals.guard_version is written ONLY by the approvals guard trigger (the column does not exist before the migration, the trigger
+ * overwrites any client value and the UPDATE trigger forbids changing it). A JSON stamp inside context proves nothing on its own because a client
+ * could write it before the trigger existed. Anything other than the number 2 (NULL, missing, a string) is refused.
+ */
+export function checkApprovalGuardVersion(guardVersion: unknown): { ok: true } | { ok: false; message: string } {
+  return guardVersion === 2 ? { ok: true } : { ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE };
+}
+
 export function checkApprovalCopySnapshot(approvalContext: unknown, rawProposal: unknown): { ok: true } | { ok: false; message: string } {
   const raw =
     approvalContext !== null && typeof approvalContext === "object" && !Array.isArray(approvalContext)
       ? (approvalContext as Record<string, unknown>)[COPY_SNAPSHOT_KEY]
       : undefined;
-  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, message: COPY_CHANGED_MESSAGE };
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, message: COPY_SNAPSHOT_LEGACY_MESSAGE };
   const snap = raw as Record<string, unknown>;
-  const current = copyFingerprint(rawProposal);
-  if (snap.version !== 1 || snap.algorithm !== "sha256" || typeof snap.hash !== "string" || current === null || snap.hash !== current) {
-    return { ok: false, message: COPY_CHANGED_MESSAGE };
-  }
+  if (snap.version !== 2 || snap.algorithm !== "sha256-netstring") return { ok: false, message: COPY_SNAPSHOT_LEGACY_MESSAGE };
+  // The DB stamp: only the approvals guard trigger writes source = "db" (it rebuilds the whole context on INSERT and the context is
+  // immutable afterwards). A v2-shaped snapshot without it was written while the migration was not applied (or by a client): not trusted.
+  if (snap.source !== "db") return { ok: false, message: COPY_SNAPSHOT_UNVERIFIED_MESSAGE };
+  const current = copyFingerprintV2(rawProposal);
+  if (typeof snap.hash !== "string" || current === null || snap.hash !== current) return { ok: false, message: COPY_CHANGED_MESSAGE };
   return { ok: true };
 }

@@ -22,7 +22,13 @@ import {
 } from "@/lib/campaigns/external-budget-guard";
 import { readEmergencyStopStrict } from "@/services/automation-settings";
 import { decryptToken } from "@/lib/crypto/token-cipher";
-import { evaluateCopyGuard, REDUCED_LAUNCH_MESSAGE, checkApprovalCopySnapshot } from "@/lib/campaigns/copy-guard";
+import {
+  evaluateCopyGuard,
+  REDUCED_LAUNCH_MESSAGE,
+  APPROVAL_GUARD_NOT_ACTIVE_MESSAGE,
+  checkApprovalCopySnapshot,
+  checkApprovalGuardVersion,
+} from "@/lib/campaigns/copy-guard";
 import { readCopyGuardContext } from "@/services/copy-guard-context";
 import { connectConsentCode } from "@/lib/consent/catalog";
 import { consentGateMessage } from "@/lib/consent/require-consent";
@@ -429,12 +435,14 @@ export async function launchChannelCampaignAction(channelCampaignId: string): Pr
   // approval must be APPROVED. Read-only, before budget checks, the claim and
   // any Meta call. TikTok/X are untouched.
   let approvalContext: unknown = null;
+  // approvals.guard_version of the same row: the database proof that the guard trigger (not a client) wrote the approval.
+  let approvalGuardVersion: unknown = null;
   // The same latest approval, kept for the approval-threshold check below (META only).
   let latestApproval: ApprovalRecordForThreshold | null = null;
   if (connectorPlatform === "META") {
     const { data: approvalRows, error: approvalError } = await supabase
       .from("prompter_approvals")
-      .select("status, created_at, context, decided_by, decided_at")
+      .select("status, created_at, context, decided_by, decided_at, guard_version")
       .eq("tenant_id", session.tenantId)
       .eq("approval_type", "CAMPAIGN_LAUNCH")
       .eq("resource_type", "prompter_master_campaigns")
@@ -442,7 +450,9 @@ export async function launchChannelCampaignAction(channelCampaignId: string): Pr
       .order("created_at", { ascending: false })
       .limit(1);
     if (approvalError) {
-      return { error: "Gagal memeriksa persetujuan campaign. Peluncuran dibatalkan, coba lagi." };
+      // 42703 = undefined_column: guard_version does not exist yet, so the Approval Guard v2 migration is not applied. Fail closed, say why.
+      const notApplied = approvalError.code === "42703" || String(approvalError.message ?? "").includes("guard_version");
+      return { error: notApplied ? APPROVAL_GUARD_NOT_ACTIVE_MESSAGE : "Gagal memeriksa persetujuan campaign. Peluncuran dibatalkan, coba lagi." };
     }
     const approval = checkLaunchApproval(approvalRows);
     if (!approval.ok) return { error: approval.message };
@@ -451,6 +461,7 @@ export async function launchChannelCampaignAction(channelCampaignId: string): Pr
     // snapshot is compared.
     const latestRow = [...(approvalRows ?? [])].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
     approvalContext = latestRow?.context ?? null;
+    approvalGuardVersion = latestRow?.guard_version ?? null;
     latestApproval = latestRow
       ? {
           status: latestRow.status,
@@ -640,6 +651,10 @@ export async function launchChannelCampaignAction(channelCampaignId: string): Pr
       return { error: REDUCED_LAUNCH_MESSAGE };
     }
     // The approval is read only for META in this action (approvalContext stays null for the others).
+    const guardProof = checkApprovalGuardVersion(approvalGuardVersion);
+    if (!guardProof.ok) {
+      return { error: guardProof.message };
+    }
     const approvedCopy = checkApprovalCopySnapshot(approvalContext, masterCampaign.ai_proposal);
     if (!approvedCopy.ok) {
       return { error: approvedCopy.message };
