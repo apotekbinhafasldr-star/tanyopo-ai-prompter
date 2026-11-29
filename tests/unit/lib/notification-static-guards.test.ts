@@ -92,7 +92,7 @@ describe("Billing B4.2 — static guards", () => {
     }
   });
 
-  it("B4.2 is the migration right after B4.1 and only P0-2 (payment invoices), P0-3 (DOKU alert coverage), Paket 2 L1 (storage bucket hardening) and Paket 3 (consent and audit guard) and Approval Guard v2 follow it", () => {
+  it("B4.2 is the migration right after B4.1 and only P0-2 (payment invoices), P0-3 (DOKU alert coverage), Paket 2 L1 (storage bucket hardening) and Paket 3 (consent and audit guard) and Approval Guard v2 and the DBH2 tenants guard follow it", () => {
     const migrations = readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort();
     const newer = migrations.filter((m) => m.slice(0, 14) > "20261031100000");
     // exact, ordered list: any further migration must be added here deliberately
@@ -104,6 +104,7 @@ describe("Billing B4.2 — static guards", () => {
       "20261127100000_prompter_consent_audit_guard.sql",
       "20261127110000_prompter_consent_owner_audit_redaction.sql",
       "20261128220000_prompter_approval_guard_v2.sql",
+      "20261129160000_tenants_protected_columns_guard.sql",
     ]);
     expect(read(B41)).not.toMatch(/prompter_payment_alert_notif/);
   });

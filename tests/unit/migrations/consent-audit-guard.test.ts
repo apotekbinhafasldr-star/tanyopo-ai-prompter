@@ -21,12 +21,13 @@ describe("Paket 3 migrasi: lingkup", () => {
     expect(existsSync(path.join(root, DOWN))).toBe(true);
     const files = readdirSync(path.join(root, "supabase/migrations")).sort();
     expect(files.some((f) => f.endsWith(".down.sql"))).toBe(false);
-    // Approval Guard v2 (20261128220000) is the next migration after Paket 3; the Paket 3 files keep their relative order.
-    expect(files.slice(-4)).toEqual([
+    // Approval Guard v2 (20261128220000) is the next migration after Paket 3 and the DBH2 tenants guard (20261129160000) follows it; the Paket 3 files keep their relative order.
+    expect(files.slice(-5)).toEqual([
       "20261126100000_prompter_storage_bucket_l1.sql",
       "20261127100000_prompter_consent_audit_guard.sql",
       "20261127110000_prompter_consent_owner_audit_redaction.sql",
       "20261128220000_prompter_approval_guard_v2.sql",
+      "20261129160000_tenants_protected_columns_guard.sql",
     ]);
   });
 

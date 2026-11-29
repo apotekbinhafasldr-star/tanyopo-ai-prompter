@@ -24,8 +24,12 @@ describe("Approval Guard v2 migration: scope", () => {
     expect(existsSync(path.join(root, DOWN))).toBe(true);
     const files = readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort();
     expect(files.some((f) => f.endsWith(".down.sql"))).toBe(false);
-    expect(files[files.length - 1]).toBe(`${NAME}.sql`);
-    expect(files[files.length - 2]).toBe("20261127110000_prompter_consent_owner_audit_redaction.sql");
+    // The DBH2 tenants guard (20261129160000) is the next migration after this one; Approval Guard v2 keeps its place right after Paket 3.
+    expect(files.slice(-3)).toEqual([
+      "20261127110000_prompter_consent_owner_audit_redaction.sql",
+      `${NAME}.sql`,
+      "20261129160000_tenants_protected_columns_guard.sql",
+    ]);
   });
 
   it("explicit transaction with lock and statement timeouts (up and down)", () => {
