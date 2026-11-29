@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb, type FakeDb, type Row } from "../helpers/stateful-fake-db";
 import { checkLaunchApproval } from "@/lib/campaigns/meta-launch-preflight";
-import { CAMPAIGN_DELETE_ROLES, CAMPAIGN_EDIT_ROLES, canDeleteCampaign, canEditCampaign } from "@/lib/campaigns/campaign-roles";
+import { CAMPAIGN_DELETE_ROLES, CAMPAIGN_EDIT_ROLES, canDeleteCampaign, canEditCampaign, isDbPermissionDenied } from "@/lib/campaigns/campaign-roles";
 
 /**
  * BEHAVIOUR tests on a stateful in-memory database (every statement atomic, like one PostgREST request,
@@ -994,6 +994,35 @@ describe("server-side role and lifecycle guard on submit, media, schedule and de
     expect(db.tables.prompter_master_campaigns).toHaveLength(1);
     expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
     expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+  });
+
+  it("DELETE denied by the DB mitigation (42501 permission denied) gives the honest 'temporarily unavailable' message, audits delete_failed and changes nothing", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    db = createFakeDb(db.tables, {
+      failWhen: (c) => (c.table === "prompter_master_campaigns" && c.op === "delete" ? "permission denied for table prompter_master_campaigns" : null),
+    });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Penghapusan campaign sementara tidak tersedia/);
+    expect(r.error).not.toMatch(/Gagal menghapus campaign/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "delete_unavailable_permission_denied" });
+  });
+
+  it("a non-permission DELETE error still gets the generic message (no false 'unavailable')", async () => {
+    make(seedWith());
+    db = createFakeDb(db.tables, { failWhen: (c) => (c.table === "prompter_master_campaigns" && c.op === "delete" ? "deadlock detected" : null) });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Gagal menghapus campaign/);
+    expect(r.error).not.toMatch(/sementara tidak tersedia/);
+  });
+
+  it("isDbPermissionDenied recognises SQLSTATE 42501 and the message, and nothing else", () => {
+    expect(isDbPermissionDenied({ code: "42501", message: "x" })).toBe(true);
+    expect(isDbPermissionDenied({ message: "permission denied for table t" })).toBe(true);
+    expect(isDbPermissionDenied({ code: "23503", message: "fk violation" })).toBe(false);
+    expect(isDbPermissionDenied(null)).toBe(false);
   });
 
   it("if even the delete_failed audit cannot be written, the answer says so (never silent)", async () => {

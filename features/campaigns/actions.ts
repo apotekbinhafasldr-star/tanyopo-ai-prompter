@@ -18,6 +18,8 @@ import {
   canDeleteCampaign,
   canEditCampaign,
   CAMPAIGN_DELETE_FORBIDDEN_MESSAGE,
+  CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE,
+  isDbPermissionDenied,
   CAMPAIGN_EDIT_FORBIDDEN_MESSAGE,
   CAMPAIGN_MEDIA_FORBIDDEN_MESSAGE,
   CAMPAIGN_SCHEDULE_FORBIDDEN_MESSAGE,
@@ -600,6 +602,10 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
     .eq("tenant_id", session.tenantId)
     .eq("status", "DRAFT")
     .select("id");
+  if (deleteError && isDbPermissionDenied(deleteError)) {
+    // Fail closed and honest: the DB mitigation (REVOKE DELETE) is active. Nothing was deleted, nothing else is touched.
+    return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
+  }
   if (deleteError) return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
   if (!Array.isArray(deleted) || deleted.length !== 1) {
     return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");

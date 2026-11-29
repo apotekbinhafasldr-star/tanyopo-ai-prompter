@@ -71,7 +71,7 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       const matches = () => rows.filter((r) => filters.every(([c, v]) => r[c] === v) && predicates.every((f) => f(r)));
       const entry: LoggedStatement = { table, op, payload, filters: [...filters], matched: 0 };
       log.push(entry);
-      if (failure) return { data: null, error: { message: failure } };
+      if (failure) return { data: null, error: { message: failure, ...(/^permission denied/i.test(failure) ? { code: "42501" } : {}) } };
       const denied = options.denyWhen?.({ table, op }) ?? false;
       if (denied && op === "insert") return { data: null, error: { message: "new row violates row-level security policy" } };
 

@@ -28,3 +28,16 @@ export function canDeleteCampaign(role: string | null | undefined): boolean {
 }
 
 export const CAMPAIGN_DELETE_FORBIDDEN_MESSAGE = "Hanya Owner yang dapat menghapus draft campaign.";
+
+/**
+ * Temporary DB-level mitigation (soft launch): DELETE/TRUNCATE are revoked from the app roles on
+ * prompter_master_campaigns, so the DELETE fails with Postgres 42501 "permission denied". That is an expected,
+ * honest "feature switched off" state, not a generic failure.
+ */
+export const CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE =
+  "Penghapusan campaign sementara tidak tersedia. Campaign tidak dihapus dan datanya tetap aman. Hubungi admin bila perlu.";
+
+export function isDbPermissionDenied(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  return error.code === "42501" || /permission denied/i.test(error.message ?? "");
+}
