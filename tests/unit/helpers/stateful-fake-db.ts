@@ -73,7 +73,7 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       const matches = () => rows.filter((r) => filters.every(([c, v]) => r[c] === v) && predicates.every((f) => f(r)));
       const entry: LoggedStatement = { table, op, payload, filters: [...filters], matched: 0 };
       log.push(entry);
-      if (failure) return { data: null, error: { message: failure } };
+      if (failure) return { data: null, error: { message: failure, ...(/^permission denied/i.test(failure) ? { code: "42501" } : {}) } };
       const denied = options.denyWhen?.({ table, op }) ?? false;
       if (denied && op === "insert") return { data: null, error: { message: "new row violates row-level security policy" } };
 
@@ -105,7 +105,7 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       }
       if (op === "delete") {
         tables[table] = rows.filter((r) => !hit.includes(r));
-        return { data: null, error: null, count: hit.length };
+        return { data: returning ? hit.map((r) => ({ id: r.id })) : null, error: null, count: hit.length };
       }
       if (single) {
         if (hit.length === 1) return { data: { ...hit[0] }, error: null };
@@ -123,7 +123,7 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
 
     const builder: Record<string, unknown> = {
       select: () => {
-        if (op === "update") returning = true;
+        if (op === "update" || op === "delete") returning = true;
         return builder;
       },
       update: (p: Row) => {
@@ -148,6 +148,12 @@ export function createFakeDb(seed: Record<string, Row[]>, options: FakeDbOptions
       },
       eq: (c: string, v: unknown) => {
         filters.push([c, v]);
+        return builder;
+      },
+      // PostgREST `.not(column, "is", null)`: only the "is null" form is modelled (additive helper).
+      not: (c: string, op: string, v: unknown) => {
+        if (op !== "is" || v !== null) throw new Error("fake db: only .not(col, 'is', null) is modelled");
+        predicates.push((r) => r[c] !== null && r[c] !== undefined);
         return builder;
       },
       is: (c: string, v: unknown) => {

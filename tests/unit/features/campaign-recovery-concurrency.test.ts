@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeDb, type FakeDb, type Row } from "../helpers/stateful-fake-db";
 import { checkLaunchApproval } from "@/lib/campaigns/meta-launch-preflight";
-import { CAMPAIGN_EDIT_ROLES } from "@/lib/campaigns/campaign-roles";
+import { CAMPAIGN_DELETE_ROLES, CAMPAIGN_EDIT_ROLES, canDeleteCampaign, canEditCampaign, isDbPermissionDenied } from "@/lib/campaigns/campaign-roles";
 
 /**
  * BEHAVIOUR tests on a stateful in-memory database (every statement atomic, like one PostgREST request,
@@ -39,6 +39,8 @@ vi.mock("@/services/channel-campaigns", async (importOriginal) => {
 
 let db: FakeDb;
 let hook: ((ctx: { table: string; op: string; db: FakeDb }) => void) | null = null;
+/** Runs once at the start of the next slot-reservation RPC (models another request landing between submit's approval INSERT and its reservation). */
+let rpcHook: (() => Promise<void>) | null = null;
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: vi.fn(async () => ({
@@ -46,6 +48,11 @@ vi.mock("@/lib/supabase/server", () => ({
     // fn_reserve_active_campaign_slot: DRAFT -> AWAITING_APPROVAL in one step (trigger bumps updated_at).
     rpc: async (_fn: string, args: { p_campaign_id: string }) => {
       void _fn;
+      if (rpcHook) {
+        const h = rpcHook;
+        rpcHook = null;
+        await h();
+      }
       const m = db.tables.prompter_master_campaigns.find((r) => r.id === args.p_campaign_id && r.status === "DRAFT");
       if (!m) return { data: [{ allowed: false, reason: "NOT_DRAFT" }], error: null };
       m.status = "AWAITING_APPROVAL";
@@ -57,9 +64,12 @@ vi.mock("@/lib/supabase/server", () => ({
 
 import {
   cancelSubmissionAction,
+  deleteCampaignAction,
   recoverBlockedScheduledCampaignAction,
   regenerateCampaignProposalAction,
+  scheduleChannelCampaignAction,
   selectCampaignCandidateAction,
+  selectCampaignMediaAction,
   submitForApprovalAction,
   updateCampaignCopyAction,
   updateCampaignDestinationAction,
@@ -151,6 +161,7 @@ beforeEach(() => {
   state.role = "owner";
   state.tenantId = "t1";
   hook = null;
+  rpcHook = null;
   ai.hook = null;
   ai.run.mockImplementation(async () => {
     ai.hook?.();
@@ -765,5 +776,318 @@ describe("server-side role guard on strategy and copy writers (FIX-195-SERVER-AU
 
   it("the allowed roles are exactly owner and marketing (the UI list in the recovery card must match)", () => {
     expect([...CAMPAIGN_EDIT_ROLES]).toEqual(["owner", "marketing"]);
+  });
+});
+
+describe("server-side role and lifecycle guard on submit, media, schedule and delete (AUTHZ-REMAINING-4)", () => {
+  const MEDIA = { id: "media1", tenant_id: "t1", product_id: "p1", storage_path: "x" };
+  const SCHED = (() => {
+    const f = new FormData();
+    f.set("scheduledAt", "2026-12-25T10:00");
+    return f;
+  })();
+  const seedWith = (over: Parameters<typeof seed>[0] = {}) => {
+    const base = seed(over);
+    base.prompter_product_media = [MEDIA];
+    return base;
+  };
+  const writes = () => db.log.filter((l) => l.op !== "select");
+
+  const actions: [string, () => Promise<{ error: string | null }>, "edit" | "delete"][] = [
+    ["submitForApprovalAction", () => submitForApprovalAction(M), "edit"],
+    ["selectCampaignMediaAction", () => selectCampaignMediaAction(M, "media1"), "edit"],
+    ["scheduleChannelCampaignAction", () => scheduleChannelCampaignAction("c1", { error: null }, SCHED), "edit"],
+    ["deleteCampaignAction", () => deleteCampaignAction(M), "delete"],
+  ];
+
+  it.each(["apoteker", "kasir", "admin_gudang", "hr", "viewer", "finance", ""])(
+    "role %j is refused by all four BEFORE any read, write or AI call",
+    async (role) => {
+      for (const [name, run] of actions) {
+        make(seedWith());
+        state.role = role;
+        const r = await run();
+        expect(r.error, name).toMatch(/^Hanya Owner/);
+        expect(db.log, name).toEqual([]);
+        expect(ai.run, name).not.toHaveBeenCalled();
+        expect(master().status).toBe("DRAFT");
+        vi.clearAllMocks();
+      }
+    },
+  );
+
+  it("marketing may submit, pick media and schedule, but may NOT delete (owner only)", async () => {
+    make(seedWith());
+    state.role = "marketing";
+    expect((await selectCampaignMediaAction(M, "media1")).error).toBeNull();
+    expect(master().selected_media_id).toBe("media1");
+    expect((await scheduleChannelCampaignAction("c1", { error: null }, SCHED)).error).toBeNull();
+    expect(db.tables.prompter_channel_campaigns[0].scheduled_at).toBeTruthy();
+    expect((await submitForApprovalAction(M)).error).toBeNull();
+    expect(master().status).toBe("AWAITING_APPROVAL");
+
+    make(seedWith());
+    state.role = "marketing";
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toBe("Hanya Owner yang dapat menghapus draft campaign.");
+    expect(db.log).toEqual([]);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+  });
+
+  it("owner can do all four", async () => {
+    make(seedWith());
+    expect((await selectCampaignMediaAction(M, "media1")).error).toBeNull();
+    expect((await scheduleChannelCampaignAction("c1", { error: null }, SCHED)).error).toBeNull();
+    expect((await submitForApprovalAction(M)).error).toBeNull();
+    make(seedWith());
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.deleted"]);
+    expect(db.tables.prompter_audit_logs[0]).toMatchObject({
+      resource_id: M,
+      actor_user_id: "u1",
+      before_data: { id: M, status: "DRAFT", tenant_id: "t1", actor_user_id: "u1", daily_budget: 100000, currency: "IDR" },
+    });
+  });
+
+  it("another tenant's campaign is not found by any of the four, with no write", async () => {
+    for (const [name, run] of actions) {
+      make(seedWith());
+      state.tenantId = "t2";
+      const r = await run();
+      expect(r.error, name).toMatch(/tidak ditemukan/);
+      expect(writes(), name).toEqual([]);
+      expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+      state.tenantId = "t1";
+      vi.clearAllMocks();
+    }
+  });
+
+  it.each(["AWAITING_APPROVAL", "SCHEDULED", "ACTIVE", "PAUSED", "COMPLETED", "FAILED"])(
+    "status %s: submit, media, schedule and delete are refused with no write",
+    async (status) => {
+      for (const [name, run] of actions) {
+        make(
+          seedWith({
+            master: { status },
+            channels: [{ id: "c1", tenant_id: "t1", master_campaign_id: M, channel: "FACEBOOK", status: "AWAITING_APPROVAL", external_campaign_id: null }],
+          }),
+        );
+        const r = await run();
+        expect(r.error, name).toBeTruthy();
+        expect(writes(), name).toEqual([]);
+        expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+        expect(master().status).toBe(status);
+        vi.clearAllMocks();
+      }
+    },
+  );
+
+  it("media write is conditional: a submit that lands between the read and the write is reported, not overwritten", async () => {
+    make(seedWith());
+    injectOnce(
+      (c) => c.table === "prompter_master_campaigns" && c.op === "update",
+      () => bump({ status: "AWAITING_APPROVAL" }),
+    );
+    const r = await selectCampaignMediaAction(M, "media1");
+    expect(r.error).toMatch(/baru saja berubah status/);
+    expect(master().selected_media_id).toBeUndefined();
+  });
+
+  it("schedule write is conditional on the channel row still being DRAFT", async () => {
+    make(seedWith());
+    injectOnce(
+      (c) => c.table === "prompter_channel_campaigns" && c.op === "update",
+      () => {
+        db.tables.prompter_channel_campaigns[0].status = "AWAITING_APPROVAL";
+      },
+    );
+    const r = await scheduleChannelCampaignAction("c1", { error: null }, SCHED);
+    expect(r.error).toMatch(/baru saja berubah status/);
+    expect(db.tables.prompter_channel_campaigns[0].scheduled_at).toBeUndefined();
+  });
+
+  const APPR = (id: string, status: string, extra: Row = {}) => ({
+    id, tenant_id: "t1", approval_type: "CAMPAIGN_LAUNCH", resource_type: "prompter_master_campaigns", resource_id: M, status, created_at: "2026-10-01T00:00:00Z", context: {}, ...extra,
+  });
+  const HISTORY = /riwayat bisnis/;
+
+  it.each([
+    ["conversions", { extra: { prompter_conversions: [{ id: "x", tenant_id: "t1", master_campaign_id: M }] } }],
+    ["attributions", { extra: { prompter_attributions: [{ id: "x", tenant_id: "t1", master_campaign_id: M }] } }],
+    ["platform metrics", { extra: { prompter_marketing_metrics: [{ id: "x", tenant_id: "t1", master_campaign_id: M }] } }],
+    ["manual metrics", { extra: { prompter_manual_ad_metrics: [{ id: "x", tenant_id: "t1", master_campaign_id: M }] } }],
+    ["an approved approval", { approvals: [APPR("a1", "APPROVED")] }],
+    ["an approval that was approved and later expired (decided_at kept)", { approvals: [APPR("a1", "EXPIRED", { decided_at: "2026-10-02T00:00:00Z" })] }],
+    [
+      "a channel that has an external campaign id",
+      { channels: [{ id: "c1", tenant_id: "t1", master_campaign_id: M, channel: "FACEBOOK", status: "DRAFT", external_campaign_id: "ext-1" }] },
+    ],
+  ] as [string, Parameters<typeof seed>[0]][])("delete is REFUSED with no write at all (not even audit) when the campaign has %s", async (_n, over) => {
+    make(seedWith(over));
+    expect((await deleteCampaignAction(M)).error).toMatch(HISTORY);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(writes()).toEqual([]);
+  });
+
+  it("history of ANOTHER tenant's campaign id or another campaign does not block this delete", async () => {
+    make(seedWith({ extra: { prompter_conversions: [{ id: "x", tenant_id: "t2", master_campaign_id: M }, { id: "y", tenant_id: "t1", master_campaign_id: "other" }] } }));
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+  });
+
+  it("an unreadable history check refuses the delete (fail closed), for every table", async () => {
+    for (const table of ["prompter_conversions", "prompter_attributions", "prompter_marketing_metrics", "prompter_manual_ad_metrics", "prompter_channel_campaigns", "prompter_approvals"]) {
+      make(seedWith());
+      db = createFakeDb(db.tables, { failWhen: (c) => (c.table === table && c.op === "select" ? "boom" : null) });
+      const r = await deleteCampaignAction(M);
+      expect(r.error, table).toMatch(/tidak dapat diperiksa/);
+      expect(db.tables.prompter_master_campaigns, table).toHaveLength(1);
+      expect(db.log.filter((l) => l.op !== "select"), table).toEqual([]);
+    }
+  });
+
+  it("manual metrics table missing in this database (production fact): refused with an honest message, nothing written", async () => {
+    make(seedWith());
+    db = createFakeDb(db.tables, {
+      failWhen: (c) => (c.table === "prompter_manual_ad_metrics" ? 'relation "public.prompter_manual_ad_metrics" does not exist' : null),
+    });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Pemeriksaan metrik manual belum tersedia/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.log.filter((l) => l.op !== "select")).toEqual([]);
+  });
+
+  it("audit is written BEFORE the delete and a failing audit refuses the delete (no delete statement is even issued)", async () => {
+    make(seedWith());
+    db = createFakeDb(db.tables, { failWhen: (c) => (c.table === "prompter_audit_logs" && c.op === "insert" ? "rls" : null) });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/audit penghapusan tidak dapat ditulis/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.log.some((l) => l.op === "delete")).toBe(false);
+
+    make(seedWith());
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    const order = db.log.filter((l) => l.op !== "select").map((l) => `${l.table}:${l.op}`);
+    expect(order.indexOf("prompter_audit_logs:insert")).toBeLessThan(order.indexOf("prompter_master_campaigns:delete"));
+  });
+
+  it("DELETE matching ZERO rows (status changed after the read) is reported, audited as delete_failed, and closes nothing", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    injectOnce(
+      (c) => c.table === "prompter_master_campaigns" && c.op === "delete",
+      () => bump({ status: "AWAITING_APPROVAL" }),
+    );
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/baru saja berubah status/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "zero_rows" });
+  });
+
+  it("a DELETE ERROR is reported, audited as delete_failed, and the campaign and its PENDING approval stay", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    db = createFakeDb(db.tables, { failWhen: (c) => (c.table === "prompter_master_campaigns" && c.op === "delete" ? "boom" : null) });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Gagal menghapus campaign/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+  });
+
+  it("DELETE denied by the DB mitigation (42501 permission denied) gives the honest 'temporarily unavailable' message, audits delete_failed and changes nothing", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    db = createFakeDb(db.tables, {
+      failWhen: (c) => (c.table === "prompter_master_campaigns" && c.op === "delete" ? "permission denied for table prompter_master_campaigns" : null),
+    });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Penghapusan campaign sementara tidak tersedia/);
+    expect(r.error).not.toMatch(/Gagal menghapus campaign/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+    expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "delete_unavailable_permission_denied" });
+  });
+
+  it("a non-permission DELETE error still gets the generic message (no false 'unavailable')", async () => {
+    make(seedWith());
+    db = createFakeDb(db.tables, { failWhen: (c) => (c.table === "prompter_master_campaigns" && c.op === "delete" ? "deadlock detected" : null) });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/Gagal menghapus campaign/);
+    expect(r.error).not.toMatch(/sementara tidak tersedia/);
+  });
+
+  it("isDbPermissionDenied recognises SQLSTATE 42501 and the message, and nothing else", () => {
+    expect(isDbPermissionDenied({ code: "42501", message: "x" })).toBe(true);
+    expect(isDbPermissionDenied({ message: "permission denied for table t" })).toBe(true);
+    expect(isDbPermissionDenied({ code: "23503", message: "fk violation" })).toBe(false);
+    expect(isDbPermissionDenied(null)).toBe(false);
+  });
+
+  it("if even the delete_failed audit cannot be written, the answer says so (never silent)", async () => {
+    make(seedWith());
+    let audits = 0;
+    db = createFakeDb(db.tables, {
+      failWhen: (c) => {
+        if (c.table === "prompter_master_campaigns" && c.op === "delete") return "boom";
+        if (c.table === "prompter_audit_logs" && c.op === "insert") return ++audits >= 2 ? "rls" : null;
+        return null;
+      },
+    });
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/audit kegagalan juga tidak dapat ditulis/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+  });
+
+  it("two simultaneous deletes: exactly one wins, the other is told, one campaign row removed", async () => {
+    make(seedWith());
+    const [r1, r2] = await Promise.all([deleteCampaignAction(M), deleteCampaignAction(M)]);
+    expect([r1.error, r2.error].filter((e) => e === null)).toHaveLength(1);
+    expect([r1.error, r2.error].find((e) => e !== null)).toMatch(/tidak ditemukan|baru saja berubah|sudah dihapus/);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+    expect(db.tables.prompter_audit_logs.filter((a) => a.action === "campaign.deleted")).toHaveLength(1);
+  });
+
+  it("delete lands while a submit is between its approval INSERT and its slot reservation: no AWAITING campaign with a dead approval", async () => {
+    make(seedWith());
+    rpcHook = async () => {
+      expect((await deleteCampaignAction(M)).error).toBeNull();
+    };
+    const r = await submitForApprovalAction(M);
+    expect(r.error).toBeTruthy();
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+    // the approval the submit inserted is closed by the delete (or removed by submit's own rollback): never PENDING, never the only trace of a live campaign
+    expect(db.tables.prompter_approvals.filter((a) => a.status === "PENDING")).toEqual([]);
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toContain("campaign.deleted");
+  });
+
+  it("delete keeps approvals and audit rows: a PENDING one is closed AFTER the delete, REJECTED and never-decided EXPIRED are untouched", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING"), APPR("a2", "REJECTED", { decided_at: "2026-10-02T00:00:00Z" }), APPR("a3", "EXPIRED")] }));
+    db.tables.prompter_audit_logs.push({ id: "old", tenant_id: "t1", action: "campaign.submitted_for_approval", resource_id: M });
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(db.tables.prompter_approvals.map((a) => [a.id, a.status])).toEqual([["a1", "EXPIRED"], ["a2", "REJECTED"], ["a3", "EXPIRED"]]);
+    expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.submitted_for_approval", "campaign.delete_requested", "campaign.deleted"]);
+    const order = db.log.filter((l) => l.op !== "select").map((l) => `${l.table}:${l.op}`);
+    expect(order.indexOf("prompter_master_campaigns:delete")).toBeLessThan(order.indexOf("prompter_approvals:update"));
+  });
+
+  it("a PENDING approval that cannot be closed after the delete leaves an orphan, recorded in the audit row (the delete itself stands)", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    state.role = "owner";
+    db = createFakeDb(db.tables, { denyWhen: (c) => c.table === "prompter_approvals" && c.op === "update" });
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+    expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+    expect(db.tables.prompter_audit_logs[1]).toMatchObject({ action: "campaign.deleted", context: { pending_closed: false, pending_approval_ids: ["a1"] } });
+  });
+
+  it("role helpers: edit = owner and marketing, delete = owner only (literal lists, mirrored by the UI)", () => {
+    expect([...CAMPAIGN_EDIT_ROLES]).toEqual(["owner", "marketing"]);
+    expect([...CAMPAIGN_DELETE_ROLES]).toEqual(["owner"]);
+    expect(canEditCampaign("marketing")).toBe(true);
+    expect(canDeleteCampaign("marketing")).toBe(false);
+    expect(canDeleteCampaign("owner")).toBe(true);
+    expect(canDeleteCampaign(undefined)).toBe(false);
   });
 });

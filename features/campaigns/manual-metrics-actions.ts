@@ -64,6 +64,28 @@ function mapDbError(error: { code?: string | null; message?: string | null }): s
   }
 }
 
+/**
+ * READ-ONLY existence check used by deleteCampaignAction (a server-to-server call, no UI): deleting a campaign
+ * cascades to its manual metric rows, so a campaign that has any must not be deleted. Tenant-bound through the
+ * caller's own session. FAIL CLOSED on everything that is not a clean answer:
+ *  - "unavailable": the table does not exist in this database (migration not applied). The answer is UNKNOWN, not
+ *    "no rows": the caller must refuse and say the manual-metrics check is not available yet.
+ *  - "unreadable": any other read error.
+ */
+export async function campaignHasManualMetrics(campaignId: string): Promise<"yes" | "no" | "unavailable" | "unreadable"> {
+  const session = await requireSessionContext();
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("prompter_manual_ad_metrics")
+    .select("id")
+    .eq("tenant_id", session.tenantId)
+    .eq("master_campaign_id", campaignId)
+    .limit(1);
+  if (error) return isManualMetricsTableMissing(error) ? "unavailable" : "unreadable";
+  if (!Array.isArray(data)) return "unreadable";
+  return data.length > 0 ? "yes" : "no";
+}
+
 type Session = Awaited<ReturnType<typeof requireSessionContext>>;
 
 async function authorize(): Promise<{ session: Session } | { error: string }> {
