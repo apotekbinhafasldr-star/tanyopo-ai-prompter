@@ -2,6 +2,7 @@
 
 import { routeStructuredGeneration } from "@/lib/ai/router";
 import { getDemoSession } from "@/lib/demo/is-demo-request";
+import { isDemoAiEnabled } from "@/lib/demo/ai-switch";
 import { checkAndConsumeDemoAiUsage } from "@/lib/demo/ai-usage";
 import { DemoBlueprintSchema, DemoContentSchema } from "@/lib/demo/schemas";
 import { DEMO_BLUEPRINT_FALLBACK, DEMO_CONTENT_FALLBACK, DEMO_PRODUCTS } from "@/lib/demo/dataset";
@@ -21,6 +22,11 @@ import { DEMO_BLUEPRINT_FALLBACK, DEMO_CONTENT_FALLBACK, DEMO_PRODUCTS } from "@
  * touch a real tenant's AI allowance. Nothing here is left unmetered as a
  * result: lib/demo/ai-usage.ts is the demo's own, separate metering path.
  *
+ * KILL-SWITCH (soft launch): live AI is OFF unless DEMO_AI_ENABLED is exactly "true" (lib/demo/ai-switch.ts). Both actions
+ * check it FIRST, server-side, before the session cookie, the rate limiter, the database cap and the model call, so a
+ * direct POST to the action cannot reach the provider or write to the database while it is off. The canned result then
+ * carries `aiDisabled: true` so the UI can say so; the UI is never the control.
+ *
  * Every return value is a plain object carrying a `simulated` marker so
  * the UI can render the required "Data Simulasi" badge (Founder
  * requirement #7) — `simulated: false` only on a genuine, successful live
@@ -34,10 +40,17 @@ export interface DemoBlueprintResult {
   targetPersona: string;
   recommendedChannel: "INSTAGRAM" | "TIKTOK";
   simulated: boolean;
+  /** True only when live AI is switched off (DEMO_AI_ENABLED is not exactly "true"); the content is canned. */
+  aiDisabled?: boolean;
 }
 
 export async function generateDemoBlueprintAction(productId: string): Promise<DemoBlueprintResult> {
   const product = DEMO_PRODUCTS.find((p) => p.id === productId) ?? DEMO_PRODUCTS[0];
+
+  if (!isDemoAiEnabled()) {
+    return { ...DEMO_BLUEPRINT_FALLBACK, simulated: true, aiDisabled: true };
+  }
+
   const session = await getDemoSession();
 
   if (!session) {
@@ -69,10 +82,17 @@ export interface DemoContentResult {
   caption: string;
   hashtags: string[];
   simulated: boolean;
+  /** True only when live AI is switched off (DEMO_AI_ENABLED is not exactly "true"); the content is canned. */
+  aiDisabled?: boolean;
 }
 
 export async function generateDemoContentAction(productId: string): Promise<DemoContentResult> {
   const product = DEMO_PRODUCTS.find((p) => p.id === productId) ?? DEMO_PRODUCTS[0];
+
+  if (!isDemoAiEnabled()) {
+    return { ...DEMO_CONTENT_FALLBACK.body, simulated: true, aiDisabled: true };
+  }
+
   const session = await getDemoSession();
 
   if (!session) {

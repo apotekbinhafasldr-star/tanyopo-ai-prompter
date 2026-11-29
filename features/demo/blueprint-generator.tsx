@@ -42,6 +42,11 @@ export function DemoBlueprintGenerator({ productId }: { productId: string }) {
                 ))}
               </ul>
             </div>
+            {result.aiDisabled && (
+              <p className="text-xs text-muted-foreground">
+                AI live pada demo sedang dinonaktifkan sementara. Yang tampil adalah contoh bawaan.
+              </p>
+            )}
             <p className="text-sm text-muted-foreground">
               Persona target: {result.targetPersona} &middot; Channel rekomendasi: {result.recommendedChannel}
             </p>
