@@ -162,6 +162,16 @@ describe("Approval Guard v2 rollback", () => {
     expect(up.indexOf("create trigger prompter_approvals_guard_update_trg")).toBeLessThan(up.indexOf("grant select, insert, update, delete on table public.prompter_approvals to authenticated;"));
   });
 
+  it("B hardening: the rollback revokes from EVERY non-trusted grantee (table and column ACL, PUBLIC, other grantors) with CASCADE and verifies the result", () => {
+    expect(down).toContain("aclexplode(c.relacl)");
+    expect(down).toContain("aclexplode(a.attacl)");
+    expect(down).toContain("not in (v_owner::text, 'postgres', 'supabase_admin', 'service_role')");
+    expect(down).toMatch(/revoke insert, update, delete, truncate, trigger, references on table public\.prompter_approvals from %s cascade/);
+    expect(down).toContain("has_column_privilege(r.oid, v_rel, a.attnum, p.priv)");
+    expect(down).toContain("raise exception 'rollback ditolak: hak tulis efektif masih tersisa pada prompter_approvals untuk: %'");
+    expect(down).not.toMatch(/\bgrant\b/);
+  });
+
   it("the pre-migration grants come back only through a separate, explicitly named opt-in file", () => {
     const reopen = flat(read(REOPEN));
     expect(reopen).toContain("grant truncate, trigger, references on table public.prompter_approvals to anon, authenticated;");

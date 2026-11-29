@@ -91,6 +91,56 @@ if PS -d ag_r -v ON_ERROR_STOP=1 -f "$here/tests.sql" >"$W/rec.txt" 2>&1 && ! gr
 mk ag_o; P -d ag_o -f "$UP" >/dev/null; P -d ag_o -f "$REOPEN" >/dev/null && P -d ag_o -f "$REOPEN" >/dev/null && \
   [ "$(PA -d ag_o -c "select has_table_privilege('authenticated','public.prompter_approvals','TRUNCATE') and has_table_privilege('anon','public.prompter_approvals','INSERT') and has_table_privilege('authenticated','public.prompter_approvals','INSERT')")" = t ] && pass "the explicit opt-in file restores the pre-migration grants (and is idempotent)" || bad "reopen-grants file"
 
+# 4b) B hardening: the rollback must leave NO effective write right through column grants, PUBLIC, parent/child roles or another grantor
+HR="ag_parent_rw ag_authed_child ag_anon_child ag_other_grantor ag_col_only ag_plain"
+drop_hr() { P -d postgres -c "drop database if exists ag_h" -c "drop database if exists ag_h2" >/dev/null 2>&1; for r in $HR; do PS -d postgres -c "drop role if exists $r" >/dev/null 2>&1; done; }
+hostile() {   # $1 = database; builds the hostile ACL landscape on the real approvals DDL, legacy rows first, then the migration
+  mk "$1"; P -d "$1" -c "$LEG" >/dev/null
+  for spec in "ag_parent_rw" "ag_authed_child in role authenticated" "ag_anon_child in role anon" "ag_other_grantor" "ag_col_only" "ag_plain"; do PS -d postgres -c "create role $spec nologin" >/dev/null 2>&1; done
+  P -d "$1" >/dev/null <<SQL
+grant update (status, decided_by, context) on public.prompter_approvals to authenticated;
+grant insert (status, context, tenant_id, approval_type, resource_type, resource_id) on public.prompter_approvals to anon;
+grant update (status, context) on public.prompter_approvals to public;
+grant update (status), insert (status, context, tenant_id, approval_type, resource_type, resource_id) on public.prompter_approvals to ag_col_only;
+grant insert, update, delete on public.prompter_approvals to ag_parent_rw;
+grant ag_parent_rw to authenticated; grant ag_parent_rw to anon;
+grant update on public.prompter_approvals to ag_other_grantor with grant option;
+set role ag_other_grantor; grant update on public.prompter_approvals to authenticated; reset role;
+alter default privileges in schema public grant all on tables to authenticated;
+SQL
+  P -d "$1" -f "$UP" >/dev/null
+}
+WRITERS="select r.rolname || ':' || p.priv from pg_roles r cross join unnest(array['INSERT','UPDATE','DELETE','TRUNCATE']) p(priv)
+  where r.rolname in ('anon','authenticated','ag_parent_rw','ag_authed_child','ag_anon_child','ag_other_grantor','ag_col_only','ag_plain')
+    and (has_table_privilege(r.oid,'public.prompter_approvals',p.priv)
+         or (p.priv in ('INSERT','UPDATE') and exists (select 1 from pg_attribute a where a.attrelid='public.prompter_approvals'::regclass and a.attnum>0 and not a.attisdropped
+              and has_column_privilege(r.oid,'public.prompter_approvals',a.attnum,p.priv)))) order by 1"
+drop_hr; hostile ag_h
+[ -n "$(PA -d ag_h -c "$WRITERS")" ] && pass "hardening precondition: before the rollback the hostile grants really give write rights (column, PUBLIC, parent role, other grantor)" || bad "hardening precondition: the hostile landscape is not hostile"
+if P -d ag_h -f "$DOWN" >/dev/null; then
+  left=$(PA -d ag_h -c "$WRITERS" | tr '\n' ' ')
+  [ -z "$left" ] && pass "B hardening: after down.sql NO role (anon, authenticated, their parent/child roles, a column-only role, PUBLIC members) holds an effective INSERT/UPDATE/DELETE/TRUNCATE, table or column level" || bad "B hardening: write rights left after down.sql: $left"
+  [ "$(PA -d ag_h -c "select count(*) from public.prompter_approvals")" = 3 ] && pass "B hardening: the rollback still leaves rows alone" || bad "B hardening: rows changed"
+  [ "$(PA -d ag_h -c "select count(*) from information_schema.column_privileges where table_name='prompter_approvals' and grantee not in ('postgres','service_role') and privilege_type in ('INSERT','UPDATE')")" = 0 ] && pass "B hardening: information_schema.column_privileges lists no INSERT/UPDATE column grant for any non-trusted grantee" || bad "B hardening: column_privileges still lists write grants"
+  [ "$(PA -d ag_h -c "select count(*) from pg_attribute a, aclexplode(a.attacl) x where a.attrelid='public.prompter_approvals'::regclass and a.attacl is not null and x.privilege_type in ('INSERT','UPDATE') and pg_get_userbyid(x.grantee) not in ('postgres','service_role')")" = 0 ] && pass "B hardening: pg_attribute.attacl holds no INSERT/UPDATE entry for a non-trusted grantee" || bad "B hardening: attacl still holds write entries"
+else bad "B hardening: down.sql failed on the hostile landscape"; fi
+# the child/member roles genuinely fail when they try (not only the catalog says so)
+for r in ag_authed_child ag_anon_child ag_plain; do
+  OUT=$(PS -d ag_h -At -c "set role $r" -c "update public.prompter_approvals set status='APPROVED'" 2>&1 | head -1)
+  case "$OUT" in *"permission denied"*) pass "B hardening negative: role $r UPDATE refused (permission denied)";; *) bad "B hardening: role $r UPDATE not refused: $OUT";; esac
+done
+# recovery on the hostile landscape: re-apply = trigger first, then authenticated DML; nothing else is restored; the suite passes again
+P -d ag_h -f "$UP" >/dev/null && pass "hardening recovery: re-apply works after the hardened rollback" || bad "hardening recovery: re-apply"
+[ "$(PA -d ag_h -c "select has_table_privilege('authenticated','public.prompter_approvals','INSERT') and has_table_privilege('authenticated','public.prompter_approvals','UPDATE') and not has_table_privilege('ag_parent_rw','public.prompter_approvals','INSERT') and not has_table_privilege('anon','public.prompter_approvals','INSERT') and not has_table_privilege('authenticated','public.prompter_approvals','TRUNCATE')")" = t ] && pass "hardening recovery: only authenticated DML returns; the parent role, anon and TRUNCATE stay closed (no hidden bypass)" || bad "hardening recovery: wrong grants after re-apply"
+if PS -d ag_h -v ON_ERROR_STOP=1 -f "$here/tests.sql" >"$W/hrec.txt" 2>&1 && ! grep -q '^FAIL' "$W/hrec.txt"; then pass "hardening recovery: the whole behaviour suite passes on the recovered hostile landscape ($(grep -c '^PASS' "$W/hrec.txt") checks; forged writes are still rebuilt by the guard)"; else bad "hardening recovery: suite"; grep -E '^FAIL|ERROR' "$W/hrec.txt" | head; fi
+# the rollback's own verification must bite: with the revoke loop sabotaged the rollback has to FAIL and roll back entirely (guard stays installed)
+hostile ag_h2
+sed 's/^    execute format(.*$/    null;/' "$DOWN" > "$W/down_sabotaged.sql"
+if P -d ag_h2 -f "$W/down_sabotaged.sql" >/dev/null 2>&1; then bad "hardening: a rollback that leaves write rights did NOT fail"; else
+  [ "$(PA -d ag_h2 -c "select count(*) from pg_trigger where tgrelid='public.prompter_approvals'::regclass and not tgisinternal")" = 3 ] && pass "hardening negative control: a rollback that cannot close every write right fails as a whole and leaves the guard installed" || bad "hardening: failed rollback left a half-removed guard"
+fi
+drop_hr
+
 # 5) negative controls: the suite must FAIL when a guard is removed (a green run has to mean something)
 for guard in "drop trigger prompter_approvals_guard_insert_trg on public.prompter_approvals" \
              "drop trigger prompter_approvals_guard_update_trg on public.prompter_approvals" \
