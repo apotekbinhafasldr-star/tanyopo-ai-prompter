@@ -251,6 +251,11 @@
       "file": "20261127110000_prompter_consent_owner_audit_redaction.sql",
       "group": "consent",
       "reason": "Revisi aditif Paket 3: persetujuan koneksi hanya Owner tenant dan jalur sempit operator untuk anonimisasi PII audit; belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
+    },
+    {
+      "file": "20261128220000_prompter_approval_guard_v2.sql",
+      "group": "approval",
+      "reason": "Approval Guard v2: trigger, indeks unik parsial, kebijakan DELETE, dan pencabutan hak pada prompter_approvals (hash copy v2 dihitung DB); belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
     }
   ],
   "forbidden": {

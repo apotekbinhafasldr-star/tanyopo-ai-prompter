@@ -41,7 +41,8 @@ describe("D3 — static guards", () => {
 
   it("G2: D3 phase A-C adds no database migration (the allow-list in the B3 static test is unchanged)", () => {
     const migrations = readdirSync(path.join(root, "supabase/migrations")).filter((m) => m.slice(0, 14) > "20261127110000");
-    expect(migrations).toEqual([]);
+    // Approval Guard v2 (20261128220000) is the only migration after this boundary; D3 itself adds none.
+    expect(migrations).toEqual(["20261128220000_prompter_approval_guard_v2.sql"]);
   });
 
   it("G3: no new public variable, no balance / wallet / ledger writer in the new files", () => {

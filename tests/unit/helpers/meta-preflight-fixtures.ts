@@ -12,8 +12,10 @@ export interface PreflightFixtures {
     context?: unknown;
     decided_by?: string | null;
     decided_at?: string | null;
+    /** The database proof written only by the approvals guard trigger. Defaults to 2 in the fixtures (see withDefaultSnapshots). */
+    guard_version?: number | null;
   }[];
-  approvalError: boolean;
+  approvalError: boolean | { code: string; message?: string };
   product: { id: string; website_url: string | null } | null;
   brand: { website_url: string | null } | null;
   media: { id: string; tenant_id: string; product_id: string; storage_path: string; media_type: string; position: number }[];
@@ -62,9 +64,11 @@ function withDefaultSnapshots(fx: PreflightFixtures) {
   const snapshot = link
     ? { version: 1, kind: "legacy_url", link }
     : { version: 1, kind: "legacy_unresolved" };
-  return fx.approvals.map((row) =>
-    "context" in row ? row : { ...row, context: { destination_snapshot: snapshot, copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } },
-  );
+  // A row models an approval the guard trigger wrote, so guard_version is 2 unless the test says otherwise (even `guard_version: null`).
+  return fx.approvals.map((row) => {
+    const withGuard = "guard_version" in row ? row : { ...row, guard_version: 2 };
+    return "context" in withGuard ? withGuard : { ...withGuard, context: { destination_snapshot: snapshot, copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } };
+  });
 }
 
 /** Returns a builder for the tables the preflight reads, or null for any other table. */
@@ -73,7 +77,7 @@ export function preflightTable(table: string, fx: PreflightFixtures) {
     case "prompter_approvals":
       fx.reads.push(table);
       return chain(
-        fx.approvalError ? { data: null, error: { code: "XX000" } } : { data: withDefaultSnapshots(fx), error: null },
+        fx.approvalError ? { data: null, error: fx.approvalError === true ? { code: "XX000" } : fx.approvalError } : { data: withDefaultSnapshots(fx), error: null },
       );
     case "prompter_products":
       fx.reads.push(table);

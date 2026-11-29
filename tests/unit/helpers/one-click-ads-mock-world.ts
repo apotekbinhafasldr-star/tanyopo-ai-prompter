@@ -233,6 +233,15 @@ export function buildOneClickWorld(options: WorldOptions = {}) {
   }
 
   const db: FakeDb = createFakeDb(seed, {
+    transformInsert: {
+      // The approvals guard trigger stamps the copy snapshot it verified (context.copy_snapshot.source = "db"); the mock mirrors only that.
+      prompter_approvals: (row) => {
+        // ...and sets guard_version = 2, overwriting whatever the client sent.
+        const ctx = row.context as { copy_snapshot?: Record<string, unknown> } | null | undefined;
+        const stamped = ctx?.copy_snapshot ? { ...row, context: { ...ctx, copy_snapshot: { ...ctx.copy_snapshot, source: "db" } } } : row;
+        return { ...stamped, guard_version: 2 };
+      },
+    },
     insertDefaults: {
       // Mirrors the column defaults the real tables fill on INSERT.
       prompter_approvals: (n) => ({ id: `ap-${n}`, status: "PENDING", created_at: new Date(Date.UTC(2026, 9, 1, 0, 0, n)).toISOString() }),
