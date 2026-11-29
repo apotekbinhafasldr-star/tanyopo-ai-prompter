@@ -9,6 +9,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import {
+  LINOE_MAX_DURATION_DAYS,
+  LINOE_MIN_DURATION_DAYS,
+  META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET,
+  checkDurationForSubmit,
+  metaDurationRuleApplies,
+} from "@/lib/campaigns/duration-rules";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency, productTypeLabel } from "@/lib/utils/format";
 import { primaryGoals } from "@/schemas/onboarding";
@@ -46,10 +53,13 @@ export function QuickPromoteWizard({
   products,
   preselectedProductId,
   brandWhatsapp,
+  defaultCountry = "Indonesia",
 }: {
   products: ProductOption[];
   preselectedProductId?: string;
   brandWhatsapp?: string | null;
+  /** Negara target awal: preferensi tenant bila ada, jika tidak "Indonesia". Selalu terlihat dan dapat diubah. */
+  defaultCountry?: string;
 }) {
   const [step, setStep] = useState(1);
   const [productId, setProductId] = useState(preselectedProductId ?? "");
@@ -58,7 +68,9 @@ export function QuickPromoteWizard({
   const [totalBudget, setTotalBudget] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [channels, setChannels] = useState<string[]>([]);
-  const [targetCountry, setTargetCountry] = useState("");
+  const [targetCountry, setTargetCountry] = useState(defaultCountry);
+  const [durationChoice, setDurationChoice] = useState<"" | "7" | "14" | "30" | "custom">("");
+  const [customDays, setCustomDays] = useState("");
   const [targetRegion, setTargetRegion] = useState("");
   const [targetCity, setTargetCity] = useState("");
   const [audienceNotes, setAudienceNotes] = useState("");
@@ -71,7 +83,18 @@ export function QuickPromoteWizard({
   // need none). Only a filled-in but invalid (negative / non-numeric) value
   // blocks submit; the paid-launch step still requires a daily budget.
   const budgetInvalid = [dailyBudget, totalBudget].some((v) => v !== "" && !(Number(v) >= 0));
-  const canAdvance = step === 1 ? !!productId : objective.length > 0 && !budgetInvalid && destinationValid;
+  // Durasi opsional (kosong = tidak dibatasi). Aturan dari satu sumber bersama dengan server (lib/campaigns/duration-rules.ts):
+  // bilangan bulat 1 sampai 365 (batas LINOE); minimal 2 hari HANYA untuk iklan berbayar yang bisa ke Meta (budget harian Meta
+  // butuh > 24 jam), tidak untuk organik atau channel non-Meta. "Atur sendiri" yang dipilih tetapi kosong dianggap belum selesai.
+  const durationValue = durationChoice === "custom" ? customDays.trim() : durationChoice;
+  const durationCheck = checkDurationForSubmit({ raw: durationValue, dailyBudget, totalBudget, channels });
+  const durationInvalid = !durationCheck.ok || (durationChoice === "custom" && durationValue === "");
+  const durationMessage = !durationCheck.ok ? durationCheck.message : null;
+  const metaMinApplies = metaDurationRuleApplies({
+    paidIntent: Number(dailyBudget) > 0 || Number(totalBudget) > 0,
+    channels,
+  });
+  const canAdvance = step === 1 ? !!productId : objective.length > 0 && !budgetInvalid && destinationValid && !durationInvalid;
 
   function toggleChannel(value: string) {
     setChannels((prev) => (prev.includes(value) ? prev.filter((c) => c !== value) : [...prev, value]));
@@ -113,6 +136,7 @@ export function QuickPromoteWizard({
             <input key={c} type="hidden" name="channels" value={c} />
           ))}
           <input type="hidden" name="targetCountry" value={targetCountry} />
+          <input type="hidden" name="durationDays" value={durationValue} />
           <input type="hidden" name="targetRegion" value={targetRegion} />
           <input type="hidden" name="targetCity" value={targetCity} />
           <input type="hidden" name="audienceNotes" value={audienceNotes} />
@@ -207,6 +231,60 @@ export function QuickPromoteWizard({
                 </div>
               </div>
 
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="qp-country">Negara target</Label>
+                <Input id="qp-country" value={targetCountry} onChange={(e) => setTargetCountry(e.target.value)} className="h-11" />
+                <p className="text-xs text-muted-foreground">
+                  Awalnya {defaultCountry}; ubah bila iklan ditujukan ke negara lain. Wajib hanya untuk iklan berbayar.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2" role="group" aria-labelledby="qp-duration-label">
+                <p id="qp-duration-label" className="text-sm font-medium text-foreground">Durasi campaign (opsional)</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {([["7", "7 hari"], ["14", "14 hari"], ["30", "30 hari"], ["custom", "Atur sendiri"]] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setDurationChoice((prev) => (prev === value ? "" : value))}
+                      aria-pressed={durationChoice === value}
+                      className={cn(
+                        "min-h-11 rounded-[var(--radius-md)] border px-3 py-2 text-sm font-medium transition-colors",
+                        durationChoice === value
+                          ? "border-brand bg-brand-muted text-brand"
+                          : "border-border-strong text-foreground hover:bg-surface-muted",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {durationChoice === "custom" ? (
+                  <div className="flex flex-col gap-1.5">
+                    <Input
+                      aria-label="Durasi sendiri (hari)"
+                      aria-invalid={durationInvalid || undefined}
+                      type="number"
+                      min={metaMinApplies ? META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET : LINOE_MIN_DURATION_DAYS}
+                      max={LINOE_MAX_DURATION_DAYS}
+                      inputMode="numeric"
+                      placeholder={`${metaMinApplies ? META_MIN_DURATION_DAYS_FOR_DAILY_BUDGET : LINOE_MIN_DURATION_DAYS} sampai ${LINOE_MAX_DURATION_DAYS} hari`}
+                      value={customDays}
+                      onChange={(e) => setCustomDays(e.target.value)}
+                      className="h-11"
+                    />
+                    {durationInvalid ? (
+                      <p role="status" className="text-xs text-danger">{durationMessage ?? "Isi jumlah hari, atau batalkan pilihan Atur sendiri."}</p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">Kosongkan bila tidak dibatasi.</p>
+                )}
+                {durationMessage && durationChoice !== "custom" ? (
+                  <p role="status" className="text-xs text-danger">{durationMessage}</p>
+                ) : null}
+              </div>
+
               <PurchaseDestinationField
                 key={productId}
                 websiteDefault={products.find((p) => p.id === productId)?.website_url}
@@ -257,11 +335,7 @@ export function QuickPromoteWizard({
                         ))}
                       </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                      <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="qp-country">Negara</Label>
-                        <Input id="qp-country" value={targetCountry} onChange={(e) => setTargetCountry(e.target.value)} className="h-11" />
-                      </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
                         <Label htmlFor="qp-region">Provinsi</Label>
                         <Input id="qp-region" value={targetRegion} onChange={(e) => setTargetRegion(e.target.value)} className="h-11" />
