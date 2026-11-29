@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import type { Locale, TenantRole } from "@/types/database";
 import { DEFAULT_LOCALE } from "@/lib/i18n/config";
+import { evaluateInvite, INVITE_ACCESS_PATH, logInviteDenied } from "@/lib/access/invite-gate";
 
 /**
  * Prefers LINOE's own brand name (prompter_brand_profiles.brand_name) over
@@ -61,6 +62,15 @@ export async function requireSessionContext(
 
   if (!user) {
     redirect("/login");
+  }
+
+  // Soft-launch invite gate (LINOE_INVITE_ONLY): every (app) page, Quick Promote, OAuth connect and billing page goes
+  // through here. Invited AND e-mail confirmed, else /akses-undangan (outside this layout, no redirect loop). Runs before
+  // any profile/tenant query. A no-op while the flag is off.
+  const invite = evaluateInvite(user, { requireConfirmed: true });
+  if (!invite.allowed) {
+    logInviteDenied("session", invite.reason);
+    redirect(INVITE_ACCESS_PATH);
   }
 
   const { data: profile, error: profileError } = await supabase
