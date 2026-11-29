@@ -1212,6 +1212,11 @@ describe("launchChannelCampaignAction — copy guard (FIX-195-LAUNCH-GUARD)", ()
     ["a row written before the migration (guard_version NULL) even with a perfect forged JSON stamp", null],
     ["a guard_version of the wrong value", 1],
     ["a guard_version that is a string", "2"],
+    ["a guard_version explicitly undefined (column absent in the row)", undefined],
+    ["a guard_version of 0", 0],
+    ["a guard_version of NaN", Number.NaN],
+    ["a guard_version of boolean true", true],
+    ["a guard_version that is an array [2]", [2]],
   ])("%s is refused before any side effect", async (_name, guard_version) => {
     harness = buildHarness();
     fx.approvals = [{ status: "APPROVED", created_at: "2026-10-01T00:00:00Z", guard_version: guard_version as number | null, context: { copy_snapshot: LAUNCHABLE_COPY_SNAPSHOT } }];
