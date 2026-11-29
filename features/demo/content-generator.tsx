@@ -32,6 +32,11 @@ export function DemoContentGenerator() {
                 {result.simulated ? "Data Simulasi" : "AI Live (Demo)"}
               </Badge>
             </div>
+            {result.aiDisabled && (
+              <p className="text-xs text-muted-foreground">
+                AI live pada demo sedang dinonaktifkan sementara. Yang tampil adalah contoh bawaan.
+              </p>
+            )}
             <p className="text-sm text-foreground">{result.caption}</p>
             <p className="text-sm text-muted-foreground">{result.hashtags.map((h) => `#${h.replace(/^#/, "")}`).join(" ")}</p>
           </CardContent>
