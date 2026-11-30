@@ -64,6 +64,9 @@ export function createDeleteDraftRpcModel(getDb: () => FakeDb): DeleteDraftRpcMo
       if (typeof tenantId !== "string" || typeof id !== "string" || typeof args.p_actor_user_id !== "string") {
         return { data: null, error: { code: "22023", message: "invalid argument" } };
       }
+      const actor = T("user_profiles").find((u) => u.id === args.p_actor_user_id);
+      // Same rule as the SQL function: the actor must be an Owner of THIS tenant (read from user_profiles), else nothing happens.
+      if (T("user_profiles").length > 0 && !(actor && actor.tenant_id === tenantId && actor.role === "owner")) return answer("forbidden");
       const master = T("prompter_master_campaigns").find((r) => r.id === id && r.tenant_id === tenantId);
       if (!master) return answer("not_found");
       if (master.status !== "DRAFT") return answer("not_draft");

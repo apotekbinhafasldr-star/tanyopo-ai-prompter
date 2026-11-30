@@ -621,6 +621,8 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       return failed("not_draft", "Campaign baru saja berubah status (bukan Draft lagi), tidak ada yang dihapus. Muat ulang halaman.");
     case "not_found":
       return failed("not_found", "Campaign tidak ditemukan atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+    case "forbidden":
+      return failed("forbidden", CAMPAIGN_DELETE_FORBIDDEN_MESSAGE);
     case "busy":
       return failed("busy", "Sistem sedang sibuk memproses campaign ini. Tidak ada yang dihapus, coba lagi sebentar lagi.");
     case "invalid":

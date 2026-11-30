@@ -31,6 +31,7 @@ export type DraftDeleteOutcome =
   | { kind: "not_draft" }
   | { kind: "has_history"; detail: DraftHistoryDetail | null }
   | { kind: "busy" }
+  | { kind: "forbidden" }
   | { kind: "permission_denied" }
   | { kind: "rpc_missing" }
   | { kind: "invalid" }
@@ -76,6 +77,8 @@ export function getDraftCampaignDeleter(): DraftCampaignDeleter | null {
           return { kind: "not_draft" };
         case "busy":
           return { kind: "busy" };
+        case "forbidden":
+          return { kind: "forbidden" };
         case "has_history":
           return { kind: "has_history", detail: typeof row.detail === "string" && HISTORY_DETAILS.includes(row.detail) ? (row.detail as DraftHistoryDetail) : null };
         default:

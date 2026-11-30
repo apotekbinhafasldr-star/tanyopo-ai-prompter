@@ -352,6 +352,29 @@ describe("concurrency: the function decides atomically", () => {
   });
 });
 
+describe("the function re-checks the actor against the database (defence in depth)", () => {
+  it("an actor that is not an Owner of the tenant in user_profiles gets 'forbidden': nothing deleted, honest message, audited", async () => {
+    make(seed({ extra: { user_profiles: [{ id: "u1", tenant_id: "t1", role: "marketing" }] } }));
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toBe("Hanya Owner yang dapat menghapus draft campaign.");
+    expect(masters()).toContain(M);
+    expect(fnRpc.deletedCount()).toBe(0);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "forbidden" });
+  });
+
+  it("an Owner of this tenant in user_profiles is allowed", async () => {
+    make(seed({ extra: { user_profiles: [{ id: "u1", tenant_id: "t1", role: "owner" }] } }));
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(masters()).not.toContain(M);
+  });
+
+  it("an Owner of ANOTHER tenant is 'forbidden' for this tenant's campaign", async () => {
+    make(seed({ extra: { user_profiles: [{ id: "u1", tenant_id: "t2", role: "owner" }] } }));
+    expect((await deleteCampaignAction(M)).error).toBe("Hanya Owner yang dapat menghapus draft campaign.");
+    expect(masters()).toContain(M);
+  });
+});
+
 describe("database failures are honest", () => {
   it("a function error: generic message, delete_failed audited, nothing deleted, PENDING approval stays", async () => {
     make(seed({ approvals: [APPR("a1", "PENDING")] }));
@@ -446,6 +469,7 @@ describe("RPC contract: how the deleter reads the function's answer", () => {
     ["not_found", { kind: "not_found" }],
     ["not_draft", { kind: "not_draft" }],
     ["busy", { kind: "busy" }],
+    ["forbidden", { kind: "forbidden" }],
   ])("outcome %s maps to its own kind", async (outcome, expected) => {
     expect(await answer([{ outcome, detail: null, pending_closed: 0 }])).toEqual(expected);
   });
