@@ -62,7 +62,8 @@ export function getDraftCampaignDeleter(): DraftCampaignDeleter | null {
         if (e.code === "42883" || e.code === "PGRST202" || /could not find the function|function [^ ]+ does not exist/i.test(e.message ?? "")) return { kind: "rpc_missing" };
         return { kind: "error" };
       }
-      const row = (Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data) as { outcome?: unknown; detail?: unknown; pending_closed?: unknown } | null;
+      const payload: unknown = data;
+      const row = (Array.isArray(payload) ? (payload.length === 1 ? payload[0] : null) : payload) as { outcome?: unknown; detail?: unknown; pending_closed?: unknown } | null;
       if (!row || typeof row !== "object") return { kind: "error" };
       switch (row.outcome) {
         case "deleted": {
