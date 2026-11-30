@@ -18,8 +18,8 @@ import {
   canDeleteCampaign,
   canEditCampaign,
   CAMPAIGN_DELETE_FORBIDDEN_MESSAGE,
+  CAMPAIGN_DELETE_SERVER_UNCONFIGURED_MESSAGE,
   CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE,
-  isDbPermissionDenied,
   CAMPAIGN_EDIT_FORBIDDEN_MESSAGE,
   CAMPAIGN_MEDIA_FORBIDDEN_MESSAGE,
   CAMPAIGN_SCHEDULE_FORBIDDEN_MESSAGE,
@@ -61,6 +61,7 @@ import {
   resolveOwnHostsFromEnv,
 } from "@/lib/campaigns/purchase-destination";
 import { describeApprovalGuardError } from "@/lib/campaigns/approval-guard-errors";
+import { getDraftCampaignDeleter } from "@/lib/campaigns/delete-draft-server";
 
 export interface CampaignActionState {
   error: string | null;
@@ -482,7 +483,10 @@ export async function scheduleChannelCampaignAction(
  *     conversions, attributions, platform metrics, manual metrics (table missing = refuse), approvals that were
  *     ever APPROVED, channels with an external campaign id;
  *  3. write the audit intent row `campaign.delete_requested` WITH before_data; if it cannot be written, REFUSE;
- *  4. conditional DELETE (tenant + DRAFT, exactly one row). On failure/0 rows: best-effort `campaign.delete_failed`
+ *  4. conditional DELETE (tenant + DRAFT, exactly one row) through the SERVER path lib/campaigns/delete-draft-server.ts
+ *     (service-role client, created only here, after session + Owner + tenant + DRAFT + history all passed; the DB
+ *     mitigation REVOKEs DELETE from the session roles, so the session client could no longer do this). The tenant id
+ *     comes from the session, never from the input. On failure/0 rows: best-effort `campaign.delete_failed`
  *     (and the answer says whether even that could not be written);
  *  5. only after a confirmed delete: close PENDING approvals (EXPIRED) and write `campaign.deleted` (best effort,
  *     the intent row already holds the facts). A PENDING approval that cannot be closed is recorded in the audit
@@ -555,6 +559,11 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
   if (approvalRows.some((a) => a.status === "APPROVED" || (a.status === "EXPIRED" && a.decided_at))) return HAS_HISTORY;
   const pendingIds = approvalRows.filter((a) => a.status === "PENDING").map((a) => a.id as string);
 
+  // The service-role door is opened only now: session, Owner, tenant, DRAFT and "no history" have all passed. If the key is
+  // not configured the delete is refused (fail closed, nothing written yet); there is no fallback to the session client.
+  const deleteDraft = getDraftCampaignDeleter();
+  if (!deleteDraft) return { error: CAMPAIGN_DELETE_SERVER_UNCONFIGURED_MESSAGE };
+
   // 3. Audit BEFORE the delete, fail closed.
   const { error: auditError } = await supabase.from("prompter_audit_logs").insert({
     tenant_id: session.tenantId,
@@ -574,13 +583,13 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       tenant_id: session.tenantId,
       actor_user_id: session.userId,
     } as unknown as Json,
-    context: { pending_approvals: pendingIds.length },
+    context: { pending_approvals: pendingIds.length, via: "server_admin" },
   });
   if (auditError) {
     return { error: "Jejak audit penghapusan tidak dapat ditulis. Tidak ada yang dihapus, coba lagi." };
   }
 
-  // 4. Conditional delete, exactly one row.
+  // 4. Conditional delete, exactly one row, through the server path (service role, scoped by the session tenant).
   const failed = async (reason: string, message: string): Promise<CampaignActionState> => {
     const { error } = await supabase.from("prompter_audit_logs").insert({
       tenant_id: session.tenantId,
@@ -596,20 +605,21 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
         : message,
     };
   };
-  const { data: deleted, error: deleteError } = await supabase
-    .from("prompter_master_campaigns")
-    .delete()
-    .eq("id", campaignId)
-    .eq("tenant_id", session.tenantId)
-    .eq("status", "DRAFT")
-    .select("id");
-  if (deleteError && isDbPermissionDenied(deleteError)) {
-    // Fail closed and honest: the DB mitigation (REVOKE DELETE) is active. Nothing was deleted, nothing else is touched.
-    return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
-  }
-  if (deleteError) return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
-  if (!Array.isArray(deleted) || deleted.length !== 1) {
-    return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+  const outcome = await deleteDraft({ tenantId: session.tenantId, campaignId });
+  switch (outcome.kind) {
+    case "deleted":
+      break;
+    case "permission_denied":
+      // Fail closed and honest: even the server path was refused by the database. Nothing was deleted.
+      return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
+    case "fk_violation":
+      return failed("fk_violation", "Campaign masih terhubung dengan data lain sehingga tidak bisa dihapus. Tidak ada yang dihapus.");
+    case "zero_rows":
+      return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+    case "invalid":
+      return failed("invalid_input", "Campaign tidak dapat dihapus. Tidak ada yang dihapus.");
+    default:
+      return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
   }
 
   // 5. After the confirmed delete: close PENDING approvals and confirm in the audit trail (both best effort).
@@ -634,7 +644,7 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
     action: "campaign.deleted",
     resource_type: "prompter_master_campaigns",
     resource_id: campaignId,
-    context: { pending_closed: pendingClosed, pending_approval_ids: pendingIds },
+    context: { pending_closed: pendingClosed, pending_approval_ids: pendingIds, via: "server_admin" },
   });
 
   revalidatePath("/campaigns");

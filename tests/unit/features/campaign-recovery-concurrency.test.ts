@@ -13,7 +13,8 @@ vi.mock("@/services/session", () => ({
   requireSessionContext: vi.fn(async () => ({ tenantId: state.tenantId, userId: "u1", role: state.role })),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => ({ from: vi.fn() })) }));
+// The server delete path (lib/campaigns/delete-draft-server.ts) uses the admin client; here it is routed to the same stateful database.
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => ({ from: (t: string) => db.from(t) })) }));
 vi.mock("@/lib/crypto/token-cipher", () => ({ decryptToken: vi.fn() }));
 vi.mock("@/lib/connectors/get-connector", () => ({ getConnector: vi.fn() }));
 vi.mock("@/services/budget-guard", () => ({

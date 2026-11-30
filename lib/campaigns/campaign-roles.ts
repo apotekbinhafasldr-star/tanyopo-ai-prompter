@@ -37,6 +37,10 @@ export const CAMPAIGN_DELETE_FORBIDDEN_MESSAGE = "Hanya Owner yang dapat menghap
 export const CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE =
   "Penghapusan campaign sementara tidak tersedia. Campaign tidak dihapus dan datanya tetap aman. Hubungi admin bila perlu.";
 
+/** The server delete path needs the service-role key; without it the delete is refused (never silently done another way). */
+export const CAMPAIGN_DELETE_SERVER_UNCONFIGURED_MESSAGE =
+  "Penghapusan campaign belum dikonfigurasi di server. Campaign tidak dihapus dan datanya tetap aman. Hubungi admin LINOE.";
+
 export function isDbPermissionDenied(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
   if (!error) return false;
   return error.code === "42501" || /permission denied/i.test(error.message ?? "");
