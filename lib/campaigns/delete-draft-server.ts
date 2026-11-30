@@ -4,59 +4,83 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { isDbPermissionDenied } from "@/lib/campaigns/campaign-roles";
 
 /**
- * Server-side "Hapus Draft" delete (Package B). The DB-level mitigation (REVOKE DELETE from anon/authenticated on
- * prompter_master_campaigns and the tables that hang off it) makes a DELETE through the user's session client fail with
- * 42501. This module is the ONLY door that still deletes a draft: one conditional DELETE through the service-role client.
+ * The ONLY door to delete a draft campaign after the REVOKE DELETE mitigation.
  *
- * Contract (the caller, deleteCampaignAction, has ALREADY verified session, Owner role, tenant ownership, DRAFT status and
- * the absence of business history; this module never decides who the caller is):
- *  - `tenantId` MUST come from the server session, never from user input. An empty tenant or campaign id is refused
- *    before any query (a missing filter must never become an unscoped DELETE).
- *  - ONE statement, atomic in the database: id + tenant_id + status = 'DRAFT'. A concurrent submit (DRAFT ->
- *    AWAITING_APPROVAL) makes it match zero rows; it is reported, never hidden. The master row has no external campaign id
- *    column: "no launched channel" is checked by the caller on the channel rows, and a campaign that was ever approved is
- *    refused there too (a launch needs an approval and moves the master row away from DRAFT first).
- *  - Exactly one deleted row is "deleted"; anything else is a distinct, honest outcome. No retry, no fallback to the
- *    session client (that would only reproduce the permission error or, before the REVOKE, bypass this path).
- *  - Cascades (channel rows, recommendations, metrics) are performed by the database foreign keys; conversions and
- *    attributions are ON DELETE SET NULL and are refused by the caller when present. This module touches no other table,
- *    never calls an ad platform, and never touches finance, ledger, invoice or payment tables.
+ * The decision is made INSIDE the database by public.fn_delete_draft_campaign_atomic (one transaction: row lock, status,
+ * business/financial history, delete, closing PENDING approvals and the "campaign.deleted" audit row). This module only
+ * calls it through the service-role client and translates the answer. There is no fallback: no key, no function, an error
+ * or an unknown answer all mean "NOT deleted".
+ *
+ * Callers must have verified session + Owner + tenant first; tenantId and actorUserId come from the server session, never
+ * from request input. EXECUTE on the function is granted to service_role only.
  */
+export const DELETE_DRAFT_RPC = "fn_delete_draft_campaign_atomic";
+
+export type DraftHistoryDetail =
+  | "launched_channel"
+  | "metrics"
+  | "manual_metrics"
+  | "conversions"
+  | "attributions"
+  | "approval_decided"
+  | "recommendation";
+
 export type DraftDeleteOutcome =
-  | { kind: "deleted" }
-  | { kind: "zero_rows" }
+  | { kind: "deleted"; pendingClosed: number }
+  | { kind: "not_found" }
+  | { kind: "not_draft" }
+  | { kind: "has_history"; detail: DraftHistoryDetail | null }
+  | { kind: "busy" }
   | { kind: "permission_denied" }
-  | { kind: "fk_violation" }
+  | { kind: "rpc_missing" }
   | { kind: "invalid" }
   | { kind: "error" };
 
-export type DraftCampaignDeleter = (args: { tenantId: string; campaignId: string }) => Promise<DraftDeleteOutcome>;
+export type DraftCampaignDeleter = (args: { tenantId: string; campaignId: string; actorUserId: string }) => Promise<DraftDeleteOutcome>;
 
-/** Returns null when the service-role key is not configured: the caller must refuse (fail closed), not fall back. */
+const HISTORY_DETAILS: readonly string[] = ["launched_channel", "metrics", "manual_metrics", "conversions", "attributions", "approval_decided", "recommendation"];
+
+/** null when the service-role key is not configured (fail closed: the caller refuses, it never falls back to the session client). */
 export function getDraftCampaignDeleter(): DraftCampaignDeleter | null {
   const admin = createAdminClient();
   if (!admin) return null;
-  return async ({ tenantId, campaignId }) => {
-    if (typeof tenantId !== "string" || tenantId.length === 0 || typeof campaignId !== "string" || campaignId.length === 0) {
-      return { kind: "invalid" };
+  return async ({ tenantId, campaignId, actorUserId }) => {
+    // An empty or non-string id must never reach the database.
+    for (const v of [tenantId, campaignId, actorUserId]) {
+      if (typeof v !== "string" || v.length === 0) return { kind: "invalid" };
     }
     try {
-      const { data, error } = await admin
-        .from("prompter_master_campaigns")
-        .delete()
-        .eq("id", campaignId)
-        .eq("tenant_id", tenantId)
-        .eq("status", "DRAFT")
-        .select("id");
+      const { data, error } = await admin.rpc(DELETE_DRAFT_RPC as never, {
+        p_tenant_id: tenantId,
+        p_campaign_id: campaignId,
+        p_actor_user_id: actorUserId,
+      } as never);
       if (error) {
-        if (isDbPermissionDenied(error)) return { kind: "permission_denied" };
-        if (error.code === "23503" || /foreign key/i.test(error.message ?? "")) return { kind: "fk_violation" };
+        const e = error as { code?: string; message?: string };
+        if (isDbPermissionDenied(e)) return { kind: "permission_denied" };
+        // 42883 = undefined_function, PGRST202 = PostgREST schema cache has no such function: the migration is not applied here.
+        if (e.code === "42883" || e.code === "PGRST202" || /could not find the function|function [^ ]+ does not exist/i.test(e.message ?? "")) return { kind: "rpc_missing" };
         return { kind: "error" };
       }
-      if (!Array.isArray(data) || data.length === 0) return { kind: "zero_rows" };
-      // More than one row cannot happen (the id is the primary key); if it ever did, never report a clean success.
-      if (data.length !== 1) return { kind: "error" };
-      return { kind: "deleted" };
+      const row = (Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data) as { outcome?: unknown; detail?: unknown; pending_closed?: unknown } | null;
+      if (!row || typeof row !== "object") return { kind: "error" };
+      switch (row.outcome) {
+        case "deleted": {
+          const n = row.pending_closed;
+          return { kind: "deleted", pendingClosed: typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : 0 };
+        }
+        case "not_found":
+          return { kind: "not_found" };
+        case "not_draft":
+          return { kind: "not_draft" };
+        case "busy":
+          return { kind: "busy" };
+        case "has_history":
+          return { kind: "has_history", detail: typeof row.detail === "string" && HISTORY_DETAILS.includes(row.detail) ? (row.detail as DraftHistoryDetail) : null };
+        default:
+          // Unknown or missing outcome is never a success.
+          return { kind: "error" };
+      }
     } catch {
       return { kind: "error" };
     }

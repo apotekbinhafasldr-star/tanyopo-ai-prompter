@@ -583,13 +583,14 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       tenant_id: session.tenantId,
       actor_user_id: session.userId,
     } as unknown as Json,
-    context: { pending_approvals: pendingIds.length, via: "server_admin" },
+    context: { pending_approvals: pendingIds.length, via: "server_admin_rpc" },
   });
   if (auditError) {
     return { error: "Jejak audit penghapusan tidak dapat ditulis. Tidak ada yang dihapus, coba lagi." };
   }
 
-  // 4. Conditional delete, exactly one row, through the server path (service role, scoped by the session tenant).
+  // 4. The atomic decision is made by the database function (one transaction). The history checks above are only an early
+  // UX answer: they are not authoritative and a later change is caught by the function itself.
   const failed = async (reason: string, message: string): Promise<CampaignActionState> => {
     const { error } = await supabase.from("prompter_audit_logs").insert({
       tenant_id: session.tenantId,
@@ -605,47 +606,28 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
         : message,
     };
   };
-  const outcome = await deleteDraft({ tenantId: session.tenantId, campaignId });
+  const outcome = await deleteDraft({ tenantId: session.tenantId, campaignId, actorUserId: session.userId });
   switch (outcome.kind) {
     case "deleted":
+      // The function already closed PENDING approvals and wrote "campaign.deleted" in the same transaction.
       break;
     case "permission_denied":
-      // Fail closed and honest: even the server path was refused by the database. Nothing was deleted.
       return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
-    case "fk_violation":
-      return failed("fk_violation", "Campaign masih terhubung dengan data lain sehingga tidak bisa dihapus. Tidak ada yang dihapus.");
-    case "zero_rows":
-      return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+    case "rpc_missing":
+      return failed("rpc_missing", "Fungsi penghapusan atomik belum terpasang di database ini, jadi Hapus Draft belum dapat dipakai. Tidak ada yang dihapus. Hubungi admin LINOE.");
+    case "has_history":
+      return failed(`has_history:${outcome.detail ?? "unknown"}`, HAS_HISTORY.error);
+    case "not_draft":
+      return failed("not_draft", "Campaign baru saja berubah status (bukan Draft lagi), tidak ada yang dihapus. Muat ulang halaman.");
+    case "not_found":
+      return failed("not_found", "Campaign tidak ditemukan atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+    case "busy":
+      return failed("busy", "Sistem sedang sibuk memproses campaign ini. Tidak ada yang dihapus, coba lagi sebentar lagi.");
     case "invalid":
       return failed("invalid_input", "Campaign tidak dapat dihapus. Tidak ada yang dihapus.");
     default:
-      return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
+      return failed("delete_error", "Gagal menghapus campaign. Tidak ada yang dihapus; muat ulang halaman dan periksa statusnya.");
   }
-
-  // 5. After the confirmed delete: close PENDING approvals and confirm in the audit trail (both best effort).
-  let pendingClosed = true;
-  if (pendingIds.length > 0) {
-    const { data: expired, error: expireError } = await supabase
-      .from("prompter_approvals")
-      .update({ status: "EXPIRED" })
-      .eq("tenant_id", session.tenantId)
-      .eq("resource_type", "prompter_master_campaigns")
-      .eq("resource_id", campaignId)
-      .eq("status", "PENDING")
-      .select("id");
-    if (expireError || !Array.isArray(expired) || expired.length < pendingIds.length) {
-      // The campaign is gone: report success, but keep the fact in the audit trail (the approval points at nothing).
-      pendingClosed = false;
-    }
-  }
-  await supabase.from("prompter_audit_logs").insert({
-    tenant_id: session.tenantId,
-    actor_user_id: session.userId,
-    action: "campaign.deleted",
-    resource_type: "prompter_master_campaigns",
-    resource_id: campaignId,
-    context: { pending_closed: pendingClosed, pending_approval_ids: pendingIds, via: "server_admin" },
-  });
 
   revalidatePath("/campaigns");
   return { error: null };
