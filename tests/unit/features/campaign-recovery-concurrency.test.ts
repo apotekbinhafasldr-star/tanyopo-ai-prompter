@@ -1034,11 +1034,12 @@ describe("server-side role and lifecycle guard on submit, media, schedule and de
 
   it("the function's own audit insert fails: the whole transaction rolls back, nothing is deleted or closed, and the user is told it failed (no false success)", async () => {
     make(seedWith({ approvals: [APPR("a1", "PENDING")] }));
+    const channelsBefore = db.tables.prompter_channel_campaigns.length;
     deleteRpc.auditFails = true;
     const r = await deleteCampaignAction(M);
     expect(r.error).toMatch(/Gagal menghapus campaign/);
     expect(db.tables.prompter_master_campaigns).toHaveLength(1);
-    expect(db.tables.prompter_channel_campaigns).toHaveLength(1);
+    expect(db.tables.prompter_channel_campaigns).toHaveLength(channelsBefore);
     expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
     expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
     expect(db.tables.prompter_audit_logs.some((a) => a.action === "campaign.deleted")).toBe(false);

@@ -24,8 +24,10 @@ describe("Approval Guard v2 migration: scope", () => {
     expect(existsSync(path.join(root, DOWN))).toBe(true);
     const files = readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql")).sort();
     expect(files.some((f) => f.endsWith(".down.sql"))).toBe(false);
-    expect(files[files.length - 1]).toBe(`${NAME}.sql`);
-    expect(files[files.length - 2]).toBe("20261127110000_prompter_consent_owner_audit_redaction.sql");
+    // Paket B (20261130180000, atomic draft delete) is the only migration after Approval Guard v2.
+    expect(files[files.length - 1]).toBe("20261130180000_prompter_atomic_delete_draft_campaign.sql");
+    expect(files[files.length - 2]).toBe(`${NAME}.sql`);
+    expect(files[files.length - 3]).toBe("20261127110000_prompter_consent_owner_audit_redaction.sql");
   });
 
   it("explicit transaction with lock and statement timeouts (up and down)", () => {
