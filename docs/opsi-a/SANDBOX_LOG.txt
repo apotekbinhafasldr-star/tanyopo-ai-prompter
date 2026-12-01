@@ -1,0 +1,235 @@
+# Log SANDBOX Opsi A (VERSI BARU, rekonstruksi). Dibuat 2026-12-01T11:29:55Z dari commit dasar a817be4.
+# Perintah: PGHOST=/tmp/pgoa PGPORT=5561 PGUSER=postgres REQUIRE_PG_MAJOR=17 bash supabase/tests/opsi-a/run-local.sh
+# Kelas bukti: SANDBOX (PostgreSQL 17 sekali pakai, data sintetis, stub Supabase). BUKAN production.
+SANDBOX: PostgreSQL 17.12 (Ubuntu 17.12-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+md5 90b0edf9b9fd5861e102e73328013334  supabase/tools/opsi-a/PRECHECK.sql
+md5 8113a53e3268d7df461610c26f3208b7  supabase/tools/opsi-a/DRYRUN.sql
+md5 8c03a9a1e56f6f54d9fa2f46e5dfd6eb  supabase/tools/opsi-a/APPLY.sql
+md5 bd408189d6ba85f459daa3d6ef742fe8  supabase/tools/opsi-a/POSTCHECK.sql
+md5 ea19cc8713e9531442ee33cacf2be5fb  supabase/tools/opsi-a/ROLLBACK.sql
+md5 e2f901df291a7d0dd820fb0e3504262b  supabase/tests/opsi-a/stub.sql
+md5 1ec1289fa58bb1e070460f75483760ea  supabase/tests/opsi-a/seed.sql
+PASS: [build] skema dari stub + migrasi repo (tanpa 20261018160000, 20261128220000)
+PASS: [build] ACL awal prompter_master_campaigns = default Supabase (arwdDxtm)
+PASS: [S0-statis] PRECHECK.sql hanya SELECT
+PASS: [S0-statis] POSTCHECK.sql hanya SELECT
+PASS: [S0-statis] DRYRUN = APPLY persis kecuali commit -> rollback (di luar komentar)
+PASS: [S0-statis] APPLY memuat REVOKE literal lima privilege
+PASS: [S0-statis] REVOKE tidak menyebut prompter_approvals
+PASS: [S1-alur] PRECHECK Z LANJUT
+PASS: [S1-alur] PRECHECK S0 LANJUT (60 dari 60 masih ada)
+PASS: [S1-alur] PRECHECK K2 tanpa grant PUBLIC
+PASS: [S1-alur] PRECHECK K3 tanpa keanggotaan role
+PASS: [S1-alur] PRECHECK RB 60 digit 1 (default Supabase)
+PASS: [S1-alur] PRECHECK 18 baris A (6 tabel x 3 role)
+--- PRECHECK S1 (sandbox) ---
+0|K0|server_version|17.12 (Ubuntu 17.12-1.pgdg24.04+1)|LANJUT
+11|K1:prompter_attributions|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+12|K1:prompter_channel_campaigns|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+13|K1:prompter_conversions|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+14|K1:prompter_marketing_metrics|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+15|K1:prompter_master_campaigns|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+16|K1:prompter_optimization_recommendations|ada/RLS/pemilik|ada relkind=r; rls=true; pemilik=postgres; current_user=postgres; current_user_berhak_pemilik=true|LANJUT
+20|K2|grant ke PUBLIC pada enam tabel|-|LANJUT
+21|K3|keanggotaan anon/authenticated/service_role pada role lain|-|LANJUT
+22|K4|hak KOLOM (attacl) enam tabel; REVOKE REFERENCES tabel ikut mencabut REFERENCES kolom|-|LANJUT
+31|A:prompter_attributions:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+32|A:prompter_attributions:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+33|A:prompter_attributions:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+34|A:prompter_channel_campaigns:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+35|A:prompter_channel_campaigns:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+36|A:prompter_channel_campaigns:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+37|A:prompter_conversions:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+38|A:prompter_conversions:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+39|A:prompter_conversions:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+40|A:prompter_marketing_metrics:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+41|A:prompter_marketing_metrics:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+42|A:prompter_marketing_metrics:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+43|A:prompter_master_campaigns:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+44|A:prompter_master_campaigns:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+45|A:prompter_master_campaigns:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+46|A:prompter_optimization_recommendations:anon|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+47|A:prompter_optimization_recommendations:authenticated|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+48|A:prompter_optimization_recommendations:service_role|hak tabel (efektif = has_table_privilege)|efektif=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; langsung=SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN; via_PUBLIC=-; via_keanggotaan=-|LANJUT
+71|F1|ACL kanonik enam tabel|d800e788d6b633d52aea5ca3437e9e29|CATAT
+72|F2|ACL kanonik prompter_approvals|dc6b2d1d28436ccbedeaed63e9fb68a5|CATAT
+73|F3|72 relasi public lain (bukan enam tabel)|395bab33d51e8b03ad5307e0ed505a6a|CATAT
+74|F4|hak efektif service_role enam tabel x 8|c7b51b8f58c3928015f5d9b49c475f60|CATAT
+75|F5|hak efektif SELECT/INSERT/UPDATE anon+authenticated enam tabel|4a9bf52b8fe69a62759aac97e9b39dff|CATAT
+76|F6|ACL mentah enam tabel (dengan grantor; info)|484917cb938ae5fffd54f573dda98748|CATAT
+77|F7|hak kolom enam tabel|d41d8cd98f00b204e9800998ecf8427e|CATAT
+80|RB|baseline rollback (60 digit, lihat definisi)|111111111111111111111111111111111111111111111111111111111111|CATAT
+90|S0|anon/authenticated masih punya DELETE/TRUNCATE/TRIGGER/REFERENCES/MAINTAIN (efektif)|60 dari 60|LANJUT
+99|Z|ringkasan|0 BERHENTI; 8 CATAT|LANJUT
+--- akhir PRECHECK ---
+PASS: [S1-alur] SEBELUM APPLY: Owner A DELETE draft sendiri berhasil (1 baris)
+PASS: [S1-alur] DRYRUN selesai tanpa error
+PASS: [S1-alur] DRYRUN: asersi di dalam transaksi lulus
+PASS: [S1-alur] DRYRUN: SELECT akhir 6 tabel keadaan=SEMULA
+PASS: [S1-alur] DRYRUN: ACL seluruh public identik dengan awal (relacl mentah)
+PASS: [S1-alur] DRYRUN: F1..F7 dan RB sama dengan PRECHECK
+PASS: [S1-alur] APPLY selesai tanpa error
+PASS: [S1-alur] APPLY: 6 tabel keadaan=TERCABUT
+PASS: [S1-alur] APPLY: 0 dari 60 privilege sasaran tersisa
+PASS: [S1-alur] APPLY: ACL anon master = arw (SELECT/INSERT/UPDATE tetap)
+PASS: [S1-alur] APPLY: prompter_approvals tidak berubah (ACL)
+PASS: [S1-alur] APPLY: RLS enam tabel tetap aktif
+PASS: [S1-alur] APPLY: jumlah policy tidak berubah
+--- APPLY S1 (SELECT akhir) ---
+F1/F2/F3/F4/F5/F7 (OA2)||||48cd1758bd7ce7a4cfb65b4b5db01fbc dc6b2d1d28436ccbedeaed63e9fb68a5 395bab33d51e8b03ad5307e0ed505a6a c7b51b8f58c3928015f5d9b49c475f60 4a9bf52b8fe69a62759aac97e9b39dff d41d8cd98f00b204e9800998ecf8427e
+prompter_attributions|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+prompter_channel_campaigns|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+prompter_conversions|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+prompter_marketing_metrics|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+prompter_master_campaigns|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+prompter_optimization_recommendations|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE|SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES,MAINTAIN|TERCABUT
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P0 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P1 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P2 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P3 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P4 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P5 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P6 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY P7 PASS
+PASS: [S1-alur] POSTCHECK SETELAH-APPLY Z PASS
+--- POSTCHECK SETELAH-APPLY ---
+0|P0|PG>=17, enam tabel ada, RLS aktif|17.12 (Ubuntu 17.12-1.pgdg24.04+1); ada=6; rls=6|PASS
+1|P1|anon/authenticated tanpa DELETE/TRUNCATE/TRIGGER/REFERENCES/MAINTAIN (efektif)|0 dari 60 masih ada|PASS
+2|P2|SELECT/INSERT/UPDATE anon+authenticated = sebelum (F5)|4a9bf52b8fe69a62759aac97e9b39dff|PASS
+3|P3|hak service_role = sebelum (F4)|c7b51b8f58c3928015f5d9b49c475f60|PASS
+4|P4|ACL prompter_approvals = sebelum (F2)|dc6b2d1d28436ccbedeaed63e9fb68a5|PASS
+5|P5|72 relasi public lain = sebelum (F3)|395bab33d51e8b03ad5307e0ed505a6a|PASS
+6|P6|hak kolom enam tabel = sebelum (F7)|d41d8cd98f00b204e9800998ecf8427e|PASS
+7|P7|PUBLIC tanpa DELETE/TRUNCATE/TRIGGER/REFERENCES/MAINTAIN pada enam tabel (daftar = semua grant PUBLIC)|-|PASS
+8|P8|F1 sekarang (info, catat di laporan)|48cd1758bd7ce7a4cfb65b4b5db01fbc|INFO
+99|Z|ringkasan|8 PASS; 0 GAGAL; 0 UNKNOWN|PASS
+PASS: [S1-alur] POSTCHECK tanpa placeholder terisi -> Z UNKNOWN (bukan PASS)
+PASS: [S1-alur] APPLY kedua tanpa error
+PASS: [S1-alur] APPLY kedua memberi NOTICE SUDAH-DITERAPKAN
+PASS: [S1-alur] APPLY kedua: ACL identik (idempoten)
+PASS: [S1-alur] PRECHECK setelah APPLY: S0 SUDAH-DITERAPKAN
+PASS: [S1-alur] PRECHECK setelah APPLY: Z SUDAH-DITERAPKAN
+PASS: [S1-alur] PRECHECK setelah APPLY: RB 60 digit 0
+PASS: [S2-kontrol] Owner A DELETE draft (jalur Hapus Draft lama) -> 42501
+PASS: [S2-kontrol] Marketing A DELETE draft -> 42501
+PASS: [S2-kontrol] anon DELETE -> 42501
+PASS: [S2-kontrol] authenticated TRUNCATE -> 42501
+PASS: [S2-kontrol] authenticated DELETE channel_campaigns -> 42501
+PASS: [S2-kontrol] authenticated DELETE attributions (services/attribution.ts, sesi) -> 42501
+PASS: [S2-kontrol] authenticated DELETE prompter_conversions -> 42501
+PASS: [S2-kontrol] authenticated DELETE prompter_marketing_metrics -> 42501
+PASS: [S2-kontrol] authenticated DELETE prompter_optimization_recommendations -> 42501
+NOTE: [S2-kontrol] authenticated VACUUM sesudah APPLY (MAINTAIN dicabut): WARNING:  permission denied to vacuum "prompter_master_campaigns", skipping it
+PASS: [S2-kontrol] campaign M1 masih ada setelah percobaan DELETE ditolak
+PASS: [S2-kontrol] authenticated SELECT campaign tenant sendiri (RLS) = 1
+PASS: [S2-kontrol] authenticated SELECT campaign tenant B (RLS) = 0
+PASS: [S2-kontrol] authenticated INSERT draft tenant sendiri = 1
+PASS: [S2-kontrol] authenticated INSERT ke tenant B ditolak RLS (42501)
+PASS: [S2-kontrol] authenticated UPDATE draft sendiri = 1
+PASS: [S2-kontrol] authenticated UPDATE campaign tenant B = 0 (RLS)
+PASS: [S2-kontrol] authenticated INSERT konversi + atribusi tetap jalan
+PASS: [S2-kontrol] authenticated INSERT optimization_recommendations tetap jalan
+PASS: [S2-kontrol] authenticated hapus PRODUK yang dirujuk campaign (FK SET NULL dijalankan sebagai pemilik) tetap jalan
+PASS: [S2-kontrol] ... dan product_id campaign menjadi NULL
+PASS: [S2-kontrol] service_role DELETE campaign masih bisa (1 baris, cascade channel)
+PASS: [S2-kontrol] cascade: channel M1 ikut hilang
+PASS: [S2-kontrol] service_role TRUNCATE masih diizinkan (diuji di dalam transaksi yang di-rollback)
+PASS: [S3-rollback] ROLLBACK tanpa ISI_RB ditolak, tanpa perubahan
+PASS: [S3-rollback] ... ACL tetap keadaan APPLY
+PASS: [S3-rollback] ROLLBACK dengan F1 salah: batal seluruhnya
+PASS: [S3-rollback] ... ACL tetap keadaan APPLY (grant di dalam transaksi ikut batal)
+PASS: [S3-rollback] ROLLBACK (RB+F1 dari PRECHECK) selesai
+PASS: [S3-rollback] ROLLBACK: 6 tabel keadaan=SEMULA
+PASS: [S3-rollback] ROLLBACK: relacl mentah seluruh public identik dengan sebelum APPLY (termasuk urutan dan grantor)
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P0 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P1 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P2 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P3 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P4 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P5 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P6 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK P7 PASS
+PASS: [S3-rollback] POSTCHECK SETELAH-ROLLBACK Z PASS
+PASS: [S3-rollback] PRECHECK setelah ROLLBACK: F1..F7 dan RB = baseline
+PASS: [S3-rollback] ROLLBACK kedua idempoten
+PASS: [S3-rollback] setelah ROLLBACK: DELETE authenticated kembali lolos privilege (RLS menyaring tenant B = 0)
+PASS: [S3-rollback] baseline tanpa MAINTAIN: RB memuat 0 di posisi MAINTAIN
+PASS: [S3-rollback] APPLY lalu ROLLBACK parsial: ACL identik dengan baseline (MAINTAIN tidak dikembalikan)
+PASS: [S3-rollback] ROLLBACK DEFAULT-SUPABASE: kelima privilege (termasuk MAINTAIN) diberikan
+PASS: [S4-guard] tabel hilang: PRECHECK K1:prompter_conversions = BERHENTI
+PASS: [S4-guard] tabel hilang: PRECHECK Z BERHENTI
+PASS: [S4-guard] tabel hilang: APPLY menolak ('tabel tidak ada')
+PASS: [S4-guard] tabel hilang: tanpa perubahan ACL
+PASS: [S4-guard] RLS mati: PRECHECK K1:prompter_attributions = BERHENTI
+PASS: [S4-guard] RLS mati: PRECHECK Z BERHENTI
+PASS: [S4-guard] RLS mati: APPLY menolak ('RLS tidak aktif')
+PASS: [S4-guard] RLS mati: tanpa perubahan ACL
+PASS: [S4-guard] PUBLIC memegang DELETE: PRECHECK K2 = BERHENTI
+PASS: [S4-guard] PUBLIC memegang DELETE: PRECHECK Z BERHENTI
+PASS: [S4-guard] PUBLIC memegang DELETE: APPLY menolak ('PUBLIC memegang privilege sasaran')
+PASS: [S4-guard] PUBLIC memegang DELETE: tanpa perubahan ACL
+PASS: [S4-guard] hak lewat keanggotaan role: PRECHECK A:prompter_master_campaigns:authenticated = BERHENTI
+PASS: [S4-guard] hak lewat keanggotaan role: PRECHECK Z BERHENTI
+PASS: [S4-guard] hak lewat keanggotaan role: APPLY menolak ('masih efektif')
+PASS: [S4-guard] hak lewat keanggotaan role: tanpa perubahan ACL
+PASS: [S4-guard] REFERENCES tingkat kolom: PRECHECK K4 = BERHENTI
+PASS: [S4-guard] REFERENCES tingkat kolom: PRECHECK Z BERHENTI
+PASS: [S4-guard] REFERENCES tingkat kolom: APPLY menolak ('REFERENCES tingkat kolom')
+PASS: [S4-guard] REFERENCES tingkat kolom: tanpa perubahan ACL
+PASS: [S4-guard] dijalankan role non-pemilik (bukan superuser): APPLY menolak sebelum REVOKE (REVOKE non-pemilik hanya WARNING)
+PASS: [S4-guard] non-pemilik: tanpa perubahan
+PASS: [S4-guard] APPLY gagal karena lock_timeout setelah 3.1s (sesi lain memegang baris katalog tabel)
+PASS: [S4-guard] lock_timeout: tanpa perubahan
+PASS: [S4-guard] REVOKE tidak mengambil kunci relasi pada tabel (hanya baris katalog pg_class)
+PASS: [S5-sqleditor] DRYRUN sebagai satu query: hasil terakhir 6 baris SEMULA
+PASS: [S5-sqleditor] DRYRUN satu query: tanpa perubahan
+PASS: [S5-sqleditor] APPLY sebagai satu query: 6 baris TERCABUT
+PASS: [S5-sqleditor] ROLLBACK satu query dengan tabel hilang: ditolak, tanpa perubahan
+PASS: [S5-sqleditor] APPLY via psql TANPA ON_ERROR_STOP dengan guard gagal: tanpa perubahan (begin/commit eksplisit)
+PASS: [S5-sqleditor] ROLLBACK via psql TANPA ON_ERROR_STOP dengan placeholder kosong: tanpa perubahan
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sebelum, MKA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sebelum, MKA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] tanpa Guard v2 (production 1 Des), Opsi A sebelum, MKA: DELETE approval PENDING lewat sesi = 0 baris (tidak ada policy DELETE)
+PASS: [S6-approval-rollback] ... approval PENDING yatim tertinggal = 1 (campaign tetap DRAFT: DRAFT)
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sebelum, OA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sebelum, OA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] tanpa Guard v2 (production 1 Des), Opsi A sebelum, OA: DELETE approval PENDING lewat sesi = 0 baris (tidak ada policy DELETE)
+PASS: [S6-approval-rollback] ... approval PENDING yatim tertinggal = 1 (campaign tetap DRAFT: DRAFT)
+PASS: [S6-approval-rollback] tanpa Guard v2: policy DELETE pada prompter_approvals = 0
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sesudah, MKA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sesudah, MKA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] tanpa Guard v2 (production 1 Des), Opsi A sesudah, MKA: DELETE approval PENDING lewat sesi = 0 baris (tidak ada policy DELETE)
+PASS: [S6-approval-rollback] ... approval PENDING yatim tertinggal = 1 (campaign tetap DRAFT: DRAFT)
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sesudah, OA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] tanpa Guard v2, Opsi A sesudah, OA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] tanpa Guard v2 (production 1 Des), Opsi A sesudah, OA: DELETE approval PENDING lewat sesi = 0 baris (tidak ada policy DELETE)
+PASS: [S6-approval-rollback] ... approval PENDING yatim tertinggal = 1 (campaign tetap DRAFT: DRAFT)
+PASS: [S6-approval-rollback] tanpa Guard v2: policy DELETE pada prompter_approvals = 0
+PASS: [S6-approval-rollback] tanpa Guard v2: pengajuan ulang menambah PENDING kedua (tidak ada unique index)
+PASS: [S6-approval-rollback] Guard v2, Opsi A sebelum, MKA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] Guard v2, Opsi A sebelum, MKA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] Guard v2, Opsi A sebelum, pengaju Marketing: DELETE approval PENDING sendiri = 1 baris
+PASS: [S6-approval-rollback] ... approval PENDING tersisa = 0
+PASS: [S6-approval-rollback] Guard v2, Opsi A sebelum: Owner menghapus PENDING milik Marketing = 0 baris (policy: requested_by = auth.uid())
+PASS: [S6-approval-rollback] Opsi A di atas Guard v2: APPLY lulus asersi (F2 approvals tidak berubah)
+PASS: [S6-approval-rollback] Guard v2, Opsi A sesudah, MKA: INSERT approval PENDING lewat klien sesi = 1
+PASS: [S6-approval-rollback] Guard v2, Opsi A sesudah, MKA: rpc fn_reserve_active_campaign_slot gagal (paket FREE, 2 campaign aktif)
+PASS: [S6-approval-rollback] Guard v2, Opsi A sesudah, pengaju Marketing: DELETE approval PENDING sendiri = 1 baris
+PASS: [S6-approval-rollback] ... approval PENDING tersisa = 0
+PASS: [S6-approval-rollback] Guard v2, Opsi A sesudah: Owner menghapus PENDING milik Marketing = 0 baris (policy: requested_by = auth.uid())
+NOTE: [S7-fp-lama] kandidat rumus (5) ACL awal: 484917cb938ae5fffd54f573dda98748 4e62daa30cd5d69e7f980a5c6e50c463 dcd34a10107167dacafa25bea9d868f6 12ffd7d13da3c1b47bce3a478d8cd965 c076251e77dd94f112802bf99fe7a2ae
+NOTE: [S7-fp-lama] kandidat rumus (5) ACL akhir: e8fd4bd2a77393d430cd7d2d80c22085 68e9bd66f377beb9c2838aef19773b24 d7b8b46a03527a75d116fd0e11c999ee abba9a092e798a429a68f3d74fe139e3 ba7561296ee3c9ab066ae536d4aaa69c
+PASS: [S7-fp-lama] tidak ada kandidat yang cocok dengan ACL awal f8af5835.../akhir 77bd2a20... (diharapkan: ACL sandbox bukan ACL production; tidak ada klaim kesamaan)
+================ RINGKASAN ================
+build: 2 PASS, 0 FAIL
+S0-statis: 5 PASS, 0 FAIL
+S1-alur: 35 PASS, 0 FAIL
+S2-kontrol: 23 PASS, 0 FAIL
+S3-rollback: 22 PASS, 0 FAIL
+S4-guard: 25 PASS, 0 FAIL
+S5-sqleditor: 6 PASS, 0 FAIL
+S6-approval-rollback: 30 PASS, 0 FAIL
+S7-fp-lama: 1 PASS, 0 FAIL
+TOTAL: 149 PASS, 0 FAIL
+ALL PASSED
+# exit=0
