@@ -18,8 +18,10 @@ import {
   canDeleteCampaign,
   canEditCampaign,
   CAMPAIGN_DELETE_FORBIDDEN_MESSAGE,
+  CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE,
+  CAMPAIGN_DELETE_SERVER_UNCONFIGURED_MESSAGE,
+  campaignDeleteHistoryMessage,
   CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE,
-  isDbPermissionDenied,
   CAMPAIGN_EDIT_FORBIDDEN_MESSAGE,
   CAMPAIGN_MEDIA_FORBIDDEN_MESSAGE,
   CAMPAIGN_SCHEDULE_FORBIDDEN_MESSAGE,
@@ -61,6 +63,7 @@ import {
   resolveOwnHostsFromEnv,
 } from "@/lib/campaigns/purchase-destination";
 import { describeApprovalGuardError } from "@/lib/campaigns/approval-guard-errors";
+import { getDraftCampaignDeleter } from "@/lib/campaigns/delete-draft-server";
 
 export interface CampaignActionState {
   error: string | null;
@@ -476,22 +479,23 @@ export async function scheduleChannelCampaignAction(
  * Deletes a DRAFT campaign. OWNER ONLY, checked here before any read or write (RLS alone would also let marketing
  * delete). Returns an honest result instead of redirecting silently: the client shows the error or navigates away.
  *
- * Order (no migration, so no single transaction: see the PR for what that does and does not give):
+ * The AUTHORITATIVE decision is made by ONE database function, public.fn_delete_draft_campaign_atomic (Paket B migration),
+ * in ONE transaction: tenant advisory lock, prompter_approvals table lock, campaign + channel row locks, schema check,
+ * history check, closing PENDING approvals, the "campaign.deleted" audit row and the delete. It is reached only through the
+ * service-role client in lib/campaigns/delete-draft-server.ts (EXECUTE is granted to service_role only), with the tenant and
+ * the actor taken from the verified session (the function does not read a JWT; it trusts these values and only re-checks that
+ * the actor is an Owner of the tenant).
+ *
+ * Order here:
  *  1. read the campaign (tenant-bound), DRAFT only;
- *  2. REFUSE when the campaign has any business history, fail closed on every unreadable/unavailable check:
- *     conversions, attributions, platform metrics, manual metrics (table missing = refuse), approvals that were
- *     ever APPROVED, channels with an external campaign id;
+ *  2. early UX check of the SAME history rules as the function (NOT authoritative; the function re-checks under its locks):
+ *     launched channel, platform metrics, manual metrics, conversions, attributions, any approval that was ever decided
+ *     (APPROVED or REJECTED, also when later EXPIRED), any approval on one of its channels, a non-empty recommendation.
+ *     An unreadable answer refuses. A MISSING manual-metrics table is not decided here: the function verifies whether the
+ *     manual-metrics migration is provably not installed, or answers schema_unknown (fail closed);
  *  3. write the audit intent row `campaign.delete_requested` WITH before_data; if it cannot be written, REFUSE;
- *  4. conditional DELETE (tenant + DRAFT, exactly one row). On failure/0 rows: best-effort `campaign.delete_failed`
- *     (and the answer says whether even that could not be written);
- *  5. only after a confirmed delete: close PENDING approvals (EXPIRED) and write `campaign.deleted` (best effort,
- *     the intent row already holds the facts). A PENDING approval that cannot be closed is recorded in the audit
- *     row (`pending_closed: false` + ids); it points at a campaign that no longer exists (orphan).
- * DELETE comes BEFORE closing approvals on purpose: closing first lets a concurrent submit (which inserts its
- * PENDING approval before reserving the slot) end with an AWAITING_APPROVAL campaign whose approval is already
- * EXPIRED. The cost of this order is the orphan PENDING above, which is harmless.
- * Kept: audit logs and approvals (no FK to campaign). Cascaded: channel rows and recommendations. Never deleted
- * here: anything with metrics, conversions, attributions or an approved approval (refused in step 2).
+ *  4. call the function; every outcome other than "deleted" is reported honestly and audited as `campaign.delete_failed`.
+ * Kept: audit logs and approvals (no FK to campaign). Cascaded: channel rows. Deleted explicitly: the empty recommendation row.
  */
 export async function deleteCampaignAction(campaignId: string): Promise<CampaignActionState> {
   const session = await requireSessionContext();
@@ -511,12 +515,35 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
     return { error: "Hanya campaign berstatus Draft yang bisa dihapus. Batalkan pengajuan terlebih dahulu bila perlu." };
   }
 
-  // 2. Business history: any of it, or an unreadable answer, refuses the delete.
+  // 2. Business history, same order and rules as the database function. Any of it, or an unreadable answer, refuses.
   const UNREADABLE = { error: "Riwayat bisnis campaign tidak dapat diperiksa. Tidak ada yang dihapus, coba lagi." };
-  const HAS_HISTORY = {
-    error: "Campaign ini memiliki riwayat bisnis (konversi, atribusi, data performa/pengeluaran, persetujuan yang pernah disetujui, atau channel yang pernah diluncurkan), sehingga tidak bisa dihapus.",
-  };
-  for (const table of ["prompter_conversions", "prompter_attributions", "prompter_marketing_metrics"] as const) {
+  const history = (detail: string): CampaignActionState => ({ error: campaignDeleteHistoryMessage(detail) });
+
+  const { data: channelRows, error: channelError } = await supabase
+    .from("prompter_channel_campaigns")
+    .select("id, external_campaign_id")
+    .eq("tenant_id", session.tenantId)
+    .eq("master_campaign_id", campaignId);
+  if (channelError || !Array.isArray(channelRows)) return UNREADABLE;
+  if (channelRows.some((c) => c.external_campaign_id !== null && c.external_campaign_id !== undefined)) return history("launched_channel");
+  const channelIds = channelRows.map((c) => c.id as string);
+
+  const { data: metricRows, error: metricError } = await supabase
+    .from("prompter_marketing_metrics")
+    .select("id")
+    .eq("tenant_id", session.tenantId)
+    .eq("master_campaign_id", campaignId)
+    .limit(1);
+  if (metricError || !Array.isArray(metricRows)) return UNREADABLE;
+  if (metricRows.length > 0) return history("metrics");
+
+  // Manual metrics live behind their own module (they are kept apart from this file on purpose). "unavailable" (table not
+  // there) is left to the database function, which either proves the migration is not installed or refuses (schema_unknown).
+  const manual = await campaignHasManualMetrics(campaignId);
+  if (manual === "unreadable") return UNREADABLE;
+  if (manual === "yes") return history("manual_metrics");
+
+  for (const [table, detail] of [["prompter_conversions", "conversions"], ["prompter_attributions", "attributions"]] as const) {
     const { data: rows, error } = await supabase
       .from(table)
       .select("id")
@@ -524,36 +551,50 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       .eq("master_campaign_id", campaignId)
       .limit(1);
     if (error || !Array.isArray(rows)) return UNREADABLE;
-    if (rows.length > 0) return HAS_HISTORY;
+    if (rows.length > 0) return history(detail);
   }
-  // Manual metrics live behind their own module (they are kept apart from this file on purpose).
-  const manual = await campaignHasManualMetrics(campaignId);
-  if (manual === "unavailable") {
-    return { error: "Pemeriksaan metrik manual belum tersedia di lingkungan ini, jadi campaign tidak dapat dihapus dengan aman. Hubungi admin LINOE." };
-  }
-  if (manual === "unreadable") return UNREADABLE;
-  if (manual === "yes") return HAS_HISTORY;
-
-  const { data: launchedChannels, error: channelError } = await supabase
-    .from("prompter_channel_campaigns")
-    .select("id")
-    .eq("tenant_id", session.tenantId)
-    .eq("master_campaign_id", campaignId)
-    .not("external_campaign_id", "is", null)
-    .limit(1);
-  if (channelError || !Array.isArray(launchedChannels)) return UNREADABLE;
-  if (launchedChannels.length > 0) return HAS_HISTORY;
 
   const { data: approvalRows, error: approvalReadError } = await supabase
     .from("prompter_approvals")
-    .select("id, status, decided_at")
+    .select("id, status, decided_at, decided_by")
     .eq("tenant_id", session.tenantId)
     .eq("resource_type", "prompter_master_campaigns")
     .eq("resource_id", campaignId);
   if (approvalReadError || !Array.isArray(approvalRows)) return UNREADABLE;
-  // "Ever approved": APPROVED now, or EXPIRED after a decision (recovery/cancel of an approved campaign keeps decided_at).
-  if (approvalRows.some((a) => a.status === "APPROVED" || (a.status === "EXPIRED" && a.decided_at))) return HAS_HISTORY;
+  // "Ever decided": APPROVED or REJECTED now, or any row that carries a decision (decided_at/decided_by), e.g. approved then
+  // expired by a recovery. A submission cancelled before any decision (EXPIRED, never decided) is NOT history.
+  if (approvalRows.some((a) => a.status === "APPROVED" || a.status === "REJECTED" || a.decided_at || a.decided_by)) {
+    return history("approval_decided");
+  }
   const pendingIds = approvalRows.filter((a) => a.status === "PENDING").map((a) => a.id as string);
+
+  if (channelIds.length > 0) {
+    const { data: channelApprovals, error: channelApprovalError } = await supabase
+      .from("prompter_approvals")
+      .select("id")
+      .eq("tenant_id", session.tenantId)
+      .eq("resource_type", "prompter_channel_campaigns")
+      .in("resource_id", channelIds)
+      .limit(1);
+    if (channelApprovalError || !Array.isArray(channelApprovals)) return UNREADABLE;
+    if (channelApprovals.length > 0) return history("approval_channel");
+  }
+
+  const { data: recommendationRows, error: recommendationError } = await supabase
+    .from("prompter_optimization_recommendations")
+    .select("recommendations")
+    .eq("tenant_id", session.tenantId)
+    .eq("master_campaign_id", campaignId);
+  if (recommendationError || !Array.isArray(recommendationRows)) return UNREADABLE;
+  // Same rule as the function: anything other than an empty JSON array is a stored analysis result.
+  if (recommendationRows.some((r) => !(Array.isArray(r.recommendations) && r.recommendations.length === 0))) {
+    return history("recommendation");
+  }
+
+  // The service-role door is opened only now: session, Owner, tenant, DRAFT and "no history" have all passed. If the key is
+  // not configured the delete is refused (fail closed, nothing written yet); there is no fallback to the session client.
+  const deleteDraft = getDraftCampaignDeleter();
+  if (!deleteDraft) return { error: CAMPAIGN_DELETE_SERVER_UNCONFIGURED_MESSAGE };
 
   // 3. Audit BEFORE the delete, fail closed.
   const { error: auditError } = await supabase.from("prompter_audit_logs").insert({
@@ -574,13 +615,14 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
       tenant_id: session.tenantId,
       actor_user_id: session.userId,
     } as unknown as Json,
-    context: { pending_approvals: pendingIds.length },
+    context: { pending_approvals: pendingIds.length, via: "server_admin_rpc", manual_precheck: manual },
   });
   if (auditError) {
     return { error: "Jejak audit penghapusan tidak dapat ditulis. Tidak ada yang dihapus, coba lagi." };
   }
 
-  // 4. Conditional delete, exactly one row.
+  // 4. The atomic decision is made by the database function (one transaction). The checks above are only an early UX answer:
+  // they are not authoritative and a later change is caught by the function itself.
   const failed = async (reason: string, message: string): Promise<CampaignActionState> => {
     const { error } = await supabase.from("prompter_audit_logs").insert({
       tenant_id: session.tenantId,
@@ -596,46 +638,33 @@ export async function deleteCampaignAction(campaignId: string): Promise<Campaign
         : message,
     };
   };
-  const { data: deleted, error: deleteError } = await supabase
-    .from("prompter_master_campaigns")
-    .delete()
-    .eq("id", campaignId)
-    .eq("tenant_id", session.tenantId)
-    .eq("status", "DRAFT")
-    .select("id");
-  if (deleteError && isDbPermissionDenied(deleteError)) {
-    // Fail closed and honest: the DB mitigation (REVOKE DELETE) is active. Nothing was deleted, nothing else is touched.
-    return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
+  const outcome = await deleteDraft({ tenantId: session.tenantId, campaignId, actorUserId: session.userId });
+  switch (outcome.kind) {
+    case "deleted":
+      // The function already closed PENDING approvals and wrote "campaign.deleted" in the same transaction.
+      break;
+    case "permission_denied":
+      return failed("delete_unavailable_permission_denied", CAMPAIGN_DELETE_UNAVAILABLE_MESSAGE);
+    case "rpc_missing":
+      return failed("rpc_missing", "Fungsi penghapusan atomik belum terpasang di database ini, jadi Hapus Draft belum dapat dipakai. Tidak ada yang dihapus. Hubungi admin LINOE.");
+    case "has_history":
+      return failed(`has_history:${outcome.detail ?? "unknown"}`, campaignDeleteHistoryMessage(outcome.detail));
+    case "schema_unknown":
+      // The internal detail (which table/constraint) is recorded in the audit trail only, never shown to the user.
+      return failed(`schema_unknown:${outcome.detail ?? "unknown"}`, CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE);
+    case "not_draft":
+      return failed("not_draft", "Campaign baru saja berubah status (bukan Draft lagi), tidak ada yang dihapus. Muat ulang halaman.");
+    case "not_found":
+      return failed("not_found", "Campaign tidak ditemukan atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
+    case "forbidden":
+      return failed("forbidden", CAMPAIGN_DELETE_FORBIDDEN_MESSAGE);
+    case "busy":
+      return failed("busy", "Sistem sedang sibuk memproses campaign ini. Tidak ada yang dihapus, coba lagi sebentar lagi.");
+    case "invalid":
+      return failed("invalid_input", "Campaign tidak dapat dihapus. Tidak ada yang dihapus.");
+    default:
+      return failed("delete_error", "Gagal menghapus campaign. Tidak ada yang dihapus; muat ulang halaman dan periksa statusnya.");
   }
-  if (deleteError) return failed("delete_error", "Gagal menghapus campaign. Muat ulang halaman dan periksa statusnya.");
-  if (!Array.isArray(deleted) || deleted.length !== 1) {
-    return failed("zero_rows", "Campaign baru saja berubah status atau sudah dihapus, tidak ada yang dihapus. Muat ulang halaman.");
-  }
-
-  // 5. After the confirmed delete: close PENDING approvals and confirm in the audit trail (both best effort).
-  let pendingClosed = true;
-  if (pendingIds.length > 0) {
-    const { data: expired, error: expireError } = await supabase
-      .from("prompter_approvals")
-      .update({ status: "EXPIRED" })
-      .eq("tenant_id", session.tenantId)
-      .eq("resource_type", "prompter_master_campaigns")
-      .eq("resource_id", campaignId)
-      .eq("status", "PENDING")
-      .select("id");
-    if (expireError || !Array.isArray(expired) || expired.length < pendingIds.length) {
-      // The campaign is gone: report success, but keep the fact in the audit trail (the approval points at nothing).
-      pendingClosed = false;
-    }
-  }
-  await supabase.from("prompter_audit_logs").insert({
-    tenant_id: session.tenantId,
-    actor_user_id: session.userId,
-    action: "campaign.deleted",
-    resource_type: "prompter_master_campaigns",
-    resource_id: campaignId,
-    context: { pending_closed: pendingClosed, pending_approval_ids: pendingIds },
-  });
 
   revalidatePath("/campaigns");
   return { error: null };

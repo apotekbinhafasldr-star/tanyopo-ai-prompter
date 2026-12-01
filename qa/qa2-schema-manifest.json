@@ -256,6 +256,11 @@
       "file": "20261128220000_prompter_approval_guard_v2.sql",
       "group": "approval",
       "reason": "Approval Guard v2: trigger, indeks unik parsial, kebijakan DELETE, dan pencabutan hak pada prompter_approvals (hash copy v2 dihitung DB); belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
+    },
+    {
+      "file": "20261130180000_prompter_atomic_delete_draft_campaign.sql",
+      "group": "campaign-delete",
+      "reason": "Paket B: fungsi hapus draft kampanye atomik (hanya service_role; kunci tabel prompter_approvals SHARE ROW EXCLUSIVE di dalam transaksinya; outcome schema_unknown bila skema riwayat tidak terbukti aman); Draft PR, belum diterapkan di mana pun; di luar alur QA-2 sampai disetujui Founder."
     }
   ],
   "forbidden": {

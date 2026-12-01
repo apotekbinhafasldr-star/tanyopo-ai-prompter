@@ -104,6 +104,7 @@ describe("Billing B4.2 — static guards", () => {
       "20261127100000_prompter_consent_audit_guard.sql",
       "20261127110000_prompter_consent_owner_audit_redaction.sql",
       "20261128220000_prompter_approval_guard_v2.sql",
+      "20261130180000_prompter_atomic_delete_draft_campaign.sql",
     ]);
     expect(read(B41)).not.toMatch(/prompter_payment_alert_notif/);
   });

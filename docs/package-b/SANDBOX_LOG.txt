@@ -1,0 +1,500 @@
+PAKET B (PR #212) - LOG UJI SQL SANDBOX. Kelas bukti: SANDBOX (PostgreSQL sekali pakai, data SINTETIS, stub Supabase). BUKAN REAL/production.
+Dijalankan: 2026-12-01T10:41Z di mesin agen (lokal, socket Unix, tanpa koneksi Supabase/production).
+Harness: supabase/tests/atomic-delete-draft/run-local.sh (md5 976376199808a96bd8cf8d523749f1f5), stub.sql + seed.sql + migrasi repo asli.
+Perintah: PGHOST=<socket lokal> PGPORT=<port> PGUSER=postgres REQUIRE_PG_MAJOR=<17|16> bash supabase/tests/atomic-delete-draft/run-local.sh
+PostgreSQL 17 dipasang dari apt.postgresql.org (postgresql-17 17.12); production = 17.6 (beda minor).
+
+================ RUN 1: PostgreSQL 17 ================
+PostgreSQL PostgreSQL 17.12 (Ubuntu 17.12-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+migration md5: 156776d685becbb593d2583db431bda1
+PASS: [build] FULL base: stub + every repo migration except manual metrics and Approval Guard v2, then Paket B twice (idempotent)
+PASS: [build] EARLY base: stub + migrations before 20261018160000, then Paket B twice
+PASS: [build] add_full matches the production finding: no prompter_manual_ad_metrics, no trigger on prompter_approvals
+PASS: [build] add_early matches the production finding: no prompter_manual_ad_metrics, no trigger on prompter_approvals
+PASS: [FULL/G-grants] anon: EXECUTE refused (42501)
+PASS: [FULL/G-grants] authenticated Owner (JWT): EXECUTE refused (42501)
+PASS: [FULL/G-grants] authenticated Marketing passing an Owner id: EXECUTE refused (42501)
+PASS: [FULL/G-grants] after the refused calls the campaign is intact
+PASS: [FULL/G-grants] ACL is owner + service_role only (postgres=X/postgres,service_role=X/postgres)
+PASS: [FULL/G-grants] SECURITY DEFINER with search_path = pg_catalog, public, pg_temp
+PASS: [FULL/G-grants] service_role: deleted
+PASS: [FULL/B-outcomes] DRAFT with a PENDING and a cancelled (EXPIRED, never decided) approval: deleted, pending_closed=1
+PASS: [FULL/B-outcomes] campaign, its channel (cascade) and its empty recommendation are gone
+PASS: [FULL/B-outcomes] PENDING approval closed to EXPIRED in the same transaction (rows kept, none deleted)
+PASS: [FULL/B-outcomes] one campaign.deleted audit row: actor, manual_metrics_check=absent_verified, pending_closed, before_data
+PASS: [FULL/B-outcomes] tenant B's campaign untouched
+PASS: [FULL/B-outcomes] second call on the deleted campaign: not_found
+PASS: [FULL/B-outcomes] tenant A Owner on tenant B's campaign id: not_found
+PASS: [FULL/B-outcomes] unknown id: not_found
+PASS: [FULL/B-outcomes] null tenant / null campaign: not_found
+PASS: [FULL/B-outcomes] actor is Marketing of tenant A: forbidden
+PASS: [FULL/B-outcomes] actor is Owner of ANOTHER tenant: forbidden
+PASS: [FULL/B-outcomes] null actor: forbidden
+PASS: [FULL/B-outcomes] unknown actor: forbidden
+PASS: [FULL/B-outcomes] AWAITING_APPROVAL: not_draft
+PASS: [FULL/B-outcomes] after forbidden/not_found/not_draft: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] launched channel: has_history|launched_channel
+PASS: [FULL/H-history] launched channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] platform metrics on the master: has_history|metrics
+PASS: [FULL/H-history] platform metrics on the master: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] platform metrics on the channel only: has_history|metrics
+PASS: [FULL/H-history] platform metrics on the channel only: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] conversion: has_history|conversions
+PASS: [FULL/H-history] conversion: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): has_history|conversions
+PASS: [FULL/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] attribution: has_history|attributions
+PASS: [FULL/H-history] attribution: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] APPROVED approval: has_history|approval_decided
+PASS: [FULL/H-history] APPROVED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] REJECTED approval: has_history|approval_decided
+PASS: [FULL/H-history] REJECTED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] REJECTED approval without decided_at (legacy row): has_history|approval_decided
+PASS: [FULL/H-history] REJECTED approval without decided_at (legacy row): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] approved then EXPIRED (decided_at kept): has_history|approval_decided
+PASS: [FULL/H-history] approved then EXPIRED (decided_at kept): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] autopilot approval on the channel: has_history|approval_channel
+PASS: [FULL/H-history] autopilot approval on the channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] non-empty recommendation: has_history|recommendation
+PASS: [FULL/H-history] non-empty recommendation: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] recommendation that is an object: has_history|recommendation
+PASS: [FULL/H-history] recommendation that is an object: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] an approval forged by ANOTHER tenant on this campaign id and another campaign's history do not block (no cross-tenant DoS)
+PASS: [FULL/S-schema] manual table installed (real migration, FKs present), no rows: deleted, audit says present
+PASS: [FULL/S-schema] manual metric row: has_history|manual_metrics
+PASS: [FULL/S-schema] manual metric row: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table installed then RENAMED: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table installed then RENAMED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table dropped, its functions left behind: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table dropped, its functions left behind: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table moved to another schema: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table moved to another schema: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] only a leftover guard function of the manual migration: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] only a leftover guard function of the manual migration: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table installed but its FK to the campaign dropped: schema_unknown|manual_metrics_fk_missing
+PASS: [FULL/S-schema] manual table installed but its FK to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger lists 20261018160000 but the table is absent: schema_unknown|manual_metrics_ledger_conflict
+PASS: [FULL/S-schema] ledger lists 20261018160000 but the table is absent: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger with an unexpected shape (unreadable): schema_unknown|ledger_unreadable
+PASS: [FULL/S-schema] ledger with an unexpected shape (unreadable): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] history table missing (attributions): schema_unknown|history_table_missing
+PASS: [FULL/S-schema] history table missing (attributions): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] FK of platform metrics to the campaign dropped: schema_unknown|history_fk_missing
+PASS: [FULL/S-schema] FK of platform metrics to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] column drift (conversions.channel_campaign_id renamed): schema_unknown|schema_error
+PASS: [FULL/S-schema] column drift (conversions.channel_campaign_id renamed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger present WITHOUT 20261018160000 and no trace in the catalog: verified absent, deleted
+PASS: [FULL/S-schema] ledger fixture mirrors PRECHECK 2B (20260915051359 listed, 20261018160000 not, last 20261103170000)
+PASS: [FULL/S-schema] PRECHECK 2B state: verified not installed -> deleted (audit manual_metrics_check=absent_verified)
+PASS: [FULL/S-schema] PRECHECK 2B ledger + one leftover policy of the manual migration: schema_unknown (catalog trace wins over the ledger)
+PASS: [FULL/V-guard-v2] guard-stamped PENDING approval created by Marketing
+PASS: [FULL/V-guard-v2] with Guard v2: deleted and the PENDING approval closed by the trusted service_role session
+PASS: [FULL/V-guard-v2] with Guard v2: a new approval for the deleted campaign is refused (approval_campaign_not_found)
+PASS: [FULL/C-concurrency] metric insert first (uncommitted): delete waited 1.56s then saw it -> has_history|metrics
+PASS: [FULL/C-concurrency] C1a: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: metric insert waited 1.55s then failed on the FK (no orphan metric)
+PASS: [FULL/C-concurrency] no metric row exists for the deleted campaign
+PASS: [FULL/C-concurrency] conversion on the channel first: delete waited 1.55s -> has_history|conversions
+PASS: [FULL/C-concurrency] delete first: conversion insert waited 1.56s then failed on the FK
+PASS: [FULL/C-concurrency] manual metric first: delete waited 1.56s -> has_history|manual_metrics
+PASS: [FULL/C-concurrency] delete first: manual metric insert waited 1.56s then failed (ERROR:  insert or update on table "prompter_manual_ad_metrics" violates foreign )
+PASS: [FULL/C-concurrency] submit first: delete waited 1.56s on the tenant lock -> not_draft, campaign AWAITING_APPROVAL kept
+PASS: [FULL/C-concurrency] delete first: submit waited 1.58s -> NOT_FOUND (no AWAITING_APPROVAL ghost)
+PASS: [FULL/C-concurrency] APPROVED first (uncommitted): delete waited 1.57s on the approvals lock -> has_history|approval_decided
+PASS: [FULL/C-concurrency] C5a APPROVED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: the APPROVED decision waited 1.56s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [FULL/C-concurrency] REJECTED first (uncommitted): delete waited 1.54s on the approvals lock -> has_history|approval_decided
+PASS: [FULL/C-concurrency] C5a REJECTED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: the REJECTED decision waited 1.54s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [FULL/C-concurrency] approval INSERT first (uncommitted): delete waited 1.56s, then closed it (pending_closed=1): no orphan PENDING
+PASS: [FULL/C-concurrency] KNOWN RESIDUAL (documented, P2): delete first -> the approval INSERT waited 1.55s on the lock, then succeeded AFTER the delete: one orphan PENDING approval (no FK/trigger without Guard v2)
+PASS: [FULL/C-concurrency] with Guard v2, delete first: the approval INSERT waited 1.55s and was refused (approval_campaign_not_found): no orphan
+PASS: [FULL/C-concurrency] with Guard v2, insert first (trigger holds FOR SHARE on the campaign): delete waited 1.54s, no deadlock, approval closed
+PASS: [FULL/C-concurrency] campaign row held 5s: busy after 3.04s (lock_timeout 3s)
+PASS: [FULL/C-concurrency] C7a busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] lock_timeout is transaction-local (a new session still has the server default)
+PASS: [FULL/C-concurrency] an approval write of ANOTHER tenant held 5s: busy after 3.05s (documented cost of the table lock), nothing deleted
+PASS: [FULL/C-concurrency] C7b busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] two parallel deletes: exactly one deleted, the other not_found, one audit row
+PASS: [FULL/C-concurrency] parallel deletes in two tenants: both deleted (serialised on the approvals lock, no deadlock)
+PASS: [EARLY/G-grants] anon: EXECUTE refused (42501)
+PASS: [EARLY/G-grants] authenticated Owner (JWT): EXECUTE refused (42501)
+PASS: [EARLY/G-grants] authenticated Marketing passing an Owner id: EXECUTE refused (42501)
+PASS: [EARLY/G-grants] after the refused calls the campaign is intact
+PASS: [EARLY/G-grants] ACL is owner + service_role only (postgres=X/postgres,service_role=X/postgres)
+PASS: [EARLY/G-grants] SECURITY DEFINER with search_path = pg_catalog, public, pg_temp
+PASS: [EARLY/G-grants] service_role: deleted
+PASS: [EARLY/B-outcomes] DRAFT with a PENDING and a cancelled (EXPIRED, never decided) approval: deleted, pending_closed=1
+PASS: [EARLY/B-outcomes] campaign, its channel (cascade) and its empty recommendation are gone
+PASS: [EARLY/B-outcomes] PENDING approval closed to EXPIRED in the same transaction (rows kept, none deleted)
+PASS: [EARLY/B-outcomes] one campaign.deleted audit row: actor, manual_metrics_check=absent_verified, pending_closed, before_data
+PASS: [EARLY/B-outcomes] tenant B's campaign untouched
+PASS: [EARLY/B-outcomes] second call on the deleted campaign: not_found
+PASS: [EARLY/B-outcomes] tenant A Owner on tenant B's campaign id: not_found
+PASS: [EARLY/B-outcomes] unknown id: not_found
+PASS: [EARLY/B-outcomes] null tenant / null campaign: not_found
+PASS: [EARLY/B-outcomes] actor is Marketing of tenant A: forbidden
+PASS: [EARLY/B-outcomes] actor is Owner of ANOTHER tenant: forbidden
+PASS: [EARLY/B-outcomes] null actor: forbidden
+PASS: [EARLY/B-outcomes] unknown actor: forbidden
+PASS: [EARLY/B-outcomes] AWAITING_APPROVAL: not_draft
+PASS: [EARLY/B-outcomes] after forbidden/not_found/not_draft: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] launched channel: has_history|launched_channel
+PASS: [EARLY/H-history] launched channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] platform metrics on the master: has_history|metrics
+PASS: [EARLY/H-history] platform metrics on the master: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] platform metrics on the channel only: has_history|metrics
+PASS: [EARLY/H-history] platform metrics on the channel only: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] conversion: has_history|conversions
+PASS: [EARLY/H-history] conversion: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): has_history|conversions
+PASS: [EARLY/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] attribution: has_history|attributions
+PASS: [EARLY/H-history] attribution: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] APPROVED approval: has_history|approval_decided
+PASS: [EARLY/H-history] APPROVED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] REJECTED approval: has_history|approval_decided
+PASS: [EARLY/H-history] REJECTED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] REJECTED approval without decided_at (legacy row): has_history|approval_decided
+PASS: [EARLY/H-history] REJECTED approval without decided_at (legacy row): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] approved then EXPIRED (decided_at kept): has_history|approval_decided
+PASS: [EARLY/H-history] approved then EXPIRED (decided_at kept): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] autopilot approval on the channel: has_history|approval_channel
+PASS: [EARLY/H-history] autopilot approval on the channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] non-empty recommendation: has_history|recommendation
+PASS: [EARLY/H-history] non-empty recommendation: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] recommendation that is an object: has_history|recommendation
+PASS: [EARLY/H-history] recommendation that is an object: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] an approval forged by ANOTHER tenant on this campaign id and another campaign's history do not block (no cross-tenant DoS)
+PASS: [EARLY/S-schema] manual table installed (real migration, FKs present), no rows: deleted, audit says present
+PASS: [EARLY/S-schema] manual metric row: has_history|manual_metrics
+PASS: [EARLY/S-schema] manual metric row: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table installed then RENAMED: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table installed then RENAMED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table dropped, its functions left behind: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table dropped, its functions left behind: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table moved to another schema: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table moved to another schema: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] only a leftover guard function of the manual migration: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] only a leftover guard function of the manual migration: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table installed but its FK to the campaign dropped: schema_unknown|manual_metrics_fk_missing
+PASS: [EARLY/S-schema] manual table installed but its FK to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger lists 20261018160000 but the table is absent: schema_unknown|manual_metrics_ledger_conflict
+PASS: [EARLY/S-schema] ledger lists 20261018160000 but the table is absent: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger with an unexpected shape (unreadable): schema_unknown|ledger_unreadable
+PASS: [EARLY/S-schema] ledger with an unexpected shape (unreadable): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] history table missing (attributions): schema_unknown|history_table_missing
+PASS: [EARLY/S-schema] history table missing (attributions): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] FK of platform metrics to the campaign dropped: schema_unknown|history_fk_missing
+PASS: [EARLY/S-schema] FK of platform metrics to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] column drift (conversions.channel_campaign_id renamed): schema_unknown|schema_error
+PASS: [EARLY/S-schema] column drift (conversions.channel_campaign_id renamed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger present WITHOUT 20261018160000 and no trace in the catalog: verified absent, deleted
+PASS: [EARLY/S-schema] ledger fixture mirrors PRECHECK 2B (20260915051359 listed, 20261018160000 not, last 20261103170000)
+PASS: [EARLY/S-schema] PRECHECK 2B state: verified not installed -> deleted (audit manual_metrics_check=absent_verified)
+PASS: [EARLY/S-schema] PRECHECK 2B ledger + one leftover policy of the manual migration: schema_unknown (catalog trace wins over the ledger)
+PASS: [EARLY/V-guard-v2] guard-stamped PENDING approval created by Marketing
+PASS: [EARLY/V-guard-v2] with Guard v2: deleted and the PENDING approval closed by the trusted service_role session
+PASS: [EARLY/V-guard-v2] with Guard v2: a new approval for the deleted campaign is refused (approval_campaign_not_found)
+PASS: [EARLY/C-concurrency] metric insert first (uncommitted): delete waited 1.55s then saw it -> has_history|metrics
+PASS: [EARLY/C-concurrency] C1a: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: metric insert waited 1.56s then failed on the FK (no orphan metric)
+PASS: [EARLY/C-concurrency] no metric row exists for the deleted campaign
+PASS: [EARLY/C-concurrency] conversion on the channel first: delete waited 1.56s -> has_history|conversions
+PASS: [EARLY/C-concurrency] delete first: conversion insert waited 1.55s then failed on the FK
+PASS: [EARLY/C-concurrency] manual metric first: delete waited 1.54s -> has_history|manual_metrics
+PASS: [EARLY/C-concurrency] delete first: manual metric insert waited 1.54s then failed (ERROR:  insert or update on table "prompter_manual_ad_metrics" violates foreign )
+PASS: [EARLY/C-concurrency] submit first: delete waited 1.55s on the tenant lock -> not_draft, campaign AWAITING_APPROVAL kept
+PASS: [EARLY/C-concurrency] delete first: submit waited 1.55s -> NOT_FOUND (no AWAITING_APPROVAL ghost)
+PASS: [EARLY/C-concurrency] APPROVED first (uncommitted): delete waited 1.56s on the approvals lock -> has_history|approval_decided
+PASS: [EARLY/C-concurrency] C5a APPROVED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: the APPROVED decision waited 1.56s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [EARLY/C-concurrency] REJECTED first (uncommitted): delete waited 1.54s on the approvals lock -> has_history|approval_decided
+PASS: [EARLY/C-concurrency] C5a REJECTED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: the REJECTED decision waited 1.54s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [EARLY/C-concurrency] approval INSERT first (uncommitted): delete waited 1.55s, then closed it (pending_closed=1): no orphan PENDING
+PASS: [EARLY/C-concurrency] KNOWN RESIDUAL (documented, P2): delete first -> the approval INSERT waited 1.55s on the lock, then succeeded AFTER the delete: one orphan PENDING approval (no FK/trigger without Guard v2)
+PASS: [EARLY/C-concurrency] with Guard v2, delete first: the approval INSERT waited 1.56s and was refused (approval_campaign_not_found): no orphan
+PASS: [EARLY/C-concurrency] with Guard v2, insert first (trigger holds FOR SHARE on the campaign): delete waited 1.55s, no deadlock, approval closed
+PASS: [EARLY/C-concurrency] campaign row held 5s: busy after 3.04s (lock_timeout 3s)
+PASS: [EARLY/C-concurrency] C7a busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] lock_timeout is transaction-local (a new session still has the server default)
+PASS: [EARLY/C-concurrency] an approval write of ANOTHER tenant held 5s: busy after 3.04s (documented cost of the table lock), nothing deleted
+PASS: [EARLY/C-concurrency] C7b busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] two parallel deletes: exactly one deleted, the other not_found, one audit row
+PASS: [EARLY/C-concurrency] parallel deletes in two tenants: both deleted (serialised on the approvals lock, no deadlock)
+PASS: [N-negative-controls] without the approvals table lock the approve-vs-delete race is LOST (got 'deleted||0': an APPROVED approval of a deleted campaign); the C5a check detects it
+PASS: [N-negative-controls] with the drift branch disabled a leftover of the manual migration is ignored and the draft is deleted; the S check detects it
+PASS: [N-negative-controls] with EXECUTE granted to authenticated the JWT caller gets through ('deleted'); the G check detects it
+PASS: [N-negative-controls] the PREVIOUS version (90065bb) on the production-like schema fails with 42P01 (manual table missing): generic error, no specific outcome
+PASS: [R-rollback] rollback is plain SQL
+PASS: [R-rollback] rollback runs twice (idempotent)
+PASS: [R-rollback] rollback drops only the function; data untouched
+PASS: [R-rollback] after rollback the call fails 42883 (the app maps it to rpc_missing, nothing deleted)
+PASS: [R-rollback] re-apply after rollback works
+---- summary per section (pass/fail) ----
+SECTION EARLY/B-outcomes: 15 passed, 0 failed
+SECTION EARLY/C-concurrency: 27 passed, 0 failed
+SECTION EARLY/G-grants: 7 passed, 0 failed
+SECTION EARLY/H-history: 27 passed, 0 failed
+SECTION EARLY/S-schema: 27 passed, 0 failed
+SECTION EARLY/V-guard-v2: 3 passed, 0 failed
+SECTION FULL/B-outcomes: 15 passed, 0 failed
+SECTION FULL/C-concurrency: 27 passed, 0 failed
+SECTION FULL/G-grants: 7 passed, 0 failed
+SECTION FULL/H-history: 27 passed, 0 failed
+SECTION FULL/S-schema: 27 passed, 0 failed
+SECTION FULL/V-guard-v2: 3 passed, 0 failed
+SECTION N-negative-controls: 4 passed, 0 failed
+SECTION R-rollback: 5 passed, 0 failed
+SECTION build: 4 passed, 0 failed
+TOTAL: 225 passed, 0 failed
+ALL ATOMIC DELETE DRAFT CHECKS PASSED
+
+================ RUN 2: PostgreSQL 16 (versi yang dipakai job CI pg-concurrency) ================
+PostgreSQL PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+migration md5: 156776d685becbb593d2583db431bda1
+PASS: [build] FULL base: stub + every repo migration except manual metrics and Approval Guard v2, then Paket B twice (idempotent)
+PASS: [build] EARLY base: stub + migrations before 20261018160000, then Paket B twice
+PASS: [build] add_full matches the production finding: no prompter_manual_ad_metrics, no trigger on prompter_approvals
+PASS: [build] add_early matches the production finding: no prompter_manual_ad_metrics, no trigger on prompter_approvals
+PASS: [FULL/G-grants] anon: EXECUTE refused (42501)
+PASS: [FULL/G-grants] authenticated Owner (JWT): EXECUTE refused (42501)
+PASS: [FULL/G-grants] authenticated Marketing passing an Owner id: EXECUTE refused (42501)
+PASS: [FULL/G-grants] after the refused calls the campaign is intact
+PASS: [FULL/G-grants] ACL is owner + service_role only (postgres=X/postgres,service_role=X/postgres)
+PASS: [FULL/G-grants] SECURITY DEFINER with search_path = pg_catalog, public, pg_temp
+PASS: [FULL/G-grants] service_role: deleted
+PASS: [FULL/B-outcomes] DRAFT with a PENDING and a cancelled (EXPIRED, never decided) approval: deleted, pending_closed=1
+PASS: [FULL/B-outcomes] campaign, its channel (cascade) and its empty recommendation are gone
+PASS: [FULL/B-outcomes] PENDING approval closed to EXPIRED in the same transaction (rows kept, none deleted)
+PASS: [FULL/B-outcomes] one campaign.deleted audit row: actor, manual_metrics_check=absent_verified, pending_closed, before_data
+PASS: [FULL/B-outcomes] tenant B's campaign untouched
+PASS: [FULL/B-outcomes] second call on the deleted campaign: not_found
+PASS: [FULL/B-outcomes] tenant A Owner on tenant B's campaign id: not_found
+PASS: [FULL/B-outcomes] unknown id: not_found
+PASS: [FULL/B-outcomes] null tenant / null campaign: not_found
+PASS: [FULL/B-outcomes] actor is Marketing of tenant A: forbidden
+PASS: [FULL/B-outcomes] actor is Owner of ANOTHER tenant: forbidden
+PASS: [FULL/B-outcomes] null actor: forbidden
+PASS: [FULL/B-outcomes] unknown actor: forbidden
+PASS: [FULL/B-outcomes] AWAITING_APPROVAL: not_draft
+PASS: [FULL/B-outcomes] after forbidden/not_found/not_draft: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] launched channel: has_history|launched_channel
+PASS: [FULL/H-history] launched channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] platform metrics on the master: has_history|metrics
+PASS: [FULL/H-history] platform metrics on the master: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] platform metrics on the channel only: has_history|metrics
+PASS: [FULL/H-history] platform metrics on the channel only: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] conversion: has_history|conversions
+PASS: [FULL/H-history] conversion: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): has_history|conversions
+PASS: [FULL/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] attribution: has_history|attributions
+PASS: [FULL/H-history] attribution: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] APPROVED approval: has_history|approval_decided
+PASS: [FULL/H-history] APPROVED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] REJECTED approval: has_history|approval_decided
+PASS: [FULL/H-history] REJECTED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] REJECTED approval without decided_at (legacy row): has_history|approval_decided
+PASS: [FULL/H-history] REJECTED approval without decided_at (legacy row): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] approved then EXPIRED (decided_at kept): has_history|approval_decided
+PASS: [FULL/H-history] approved then EXPIRED (decided_at kept): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] autopilot approval on the channel: has_history|approval_channel
+PASS: [FULL/H-history] autopilot approval on the channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] non-empty recommendation: has_history|recommendation
+PASS: [FULL/H-history] non-empty recommendation: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] recommendation that is an object: has_history|recommendation
+PASS: [FULL/H-history] recommendation that is an object: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/H-history] an approval forged by ANOTHER tenant on this campaign id and another campaign's history do not block (no cross-tenant DoS)
+PASS: [FULL/S-schema] manual table installed (real migration, FKs present), no rows: deleted, audit says present
+PASS: [FULL/S-schema] manual metric row: has_history|manual_metrics
+PASS: [FULL/S-schema] manual metric row: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table installed then RENAMED: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table installed then RENAMED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table dropped, its functions left behind: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table dropped, its functions left behind: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table moved to another schema: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] manual table moved to another schema: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] only a leftover guard function of the manual migration: schema_unknown|manual_metrics_drift
+PASS: [FULL/S-schema] only a leftover guard function of the manual migration: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] manual table installed but its FK to the campaign dropped: schema_unknown|manual_metrics_fk_missing
+PASS: [FULL/S-schema] manual table installed but its FK to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger lists 20261018160000 but the table is absent: schema_unknown|manual_metrics_ledger_conflict
+PASS: [FULL/S-schema] ledger lists 20261018160000 but the table is absent: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger with an unexpected shape (unreadable): schema_unknown|ledger_unreadable
+PASS: [FULL/S-schema] ledger with an unexpected shape (unreadable): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] history table missing (attributions): schema_unknown|history_table_missing
+PASS: [FULL/S-schema] history table missing (attributions): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] FK of platform metrics to the campaign dropped: schema_unknown|history_fk_missing
+PASS: [FULL/S-schema] FK of platform metrics to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] column drift (conversions.channel_campaign_id renamed): schema_unknown|schema_error
+PASS: [FULL/S-schema] column drift (conversions.channel_campaign_id renamed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/S-schema] ledger present WITHOUT 20261018160000 and no trace in the catalog: verified absent, deleted
+PASS: [FULL/S-schema] ledger fixture mirrors PRECHECK 2B (20260915051359 listed, 20261018160000 not, last 20261103170000)
+PASS: [FULL/S-schema] PRECHECK 2B state: verified not installed -> deleted (audit manual_metrics_check=absent_verified)
+PASS: [FULL/S-schema] PRECHECK 2B ledger + one leftover policy of the manual migration: schema_unknown (catalog trace wins over the ledger)
+PASS: [FULL/V-guard-v2] guard-stamped PENDING approval created by Marketing
+PASS: [FULL/V-guard-v2] with Guard v2: deleted and the PENDING approval closed by the trusted service_role session
+PASS: [FULL/V-guard-v2] with Guard v2: a new approval for the deleted campaign is refused (approval_campaign_not_found)
+PASS: [FULL/C-concurrency] metric insert first (uncommitted): delete waited 1.55s then saw it -> has_history|metrics
+PASS: [FULL/C-concurrency] C1a: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: metric insert waited 1.55s then failed on the FK (no orphan metric)
+PASS: [FULL/C-concurrency] no metric row exists for the deleted campaign
+PASS: [FULL/C-concurrency] conversion on the channel first: delete waited 1.56s -> has_history|conversions
+PASS: [FULL/C-concurrency] delete first: conversion insert waited 1.55s then failed on the FK
+PASS: [FULL/C-concurrency] manual metric first: delete waited 1.55s -> has_history|manual_metrics
+PASS: [FULL/C-concurrency] delete first: manual metric insert waited 1.57s then failed (ERROR:  insert or update on table "prompter_manual_ad_metrics" violates foreign )
+PASS: [FULL/C-concurrency] submit first: delete waited 1.55s on the tenant lock -> not_draft, campaign AWAITING_APPROVAL kept
+PASS: [FULL/C-concurrency] delete first: submit waited 1.55s -> NOT_FOUND (no AWAITING_APPROVAL ghost)
+PASS: [FULL/C-concurrency] APPROVED first (uncommitted): delete waited 1.55s on the approvals lock -> has_history|approval_decided
+PASS: [FULL/C-concurrency] C5a APPROVED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: the APPROVED decision waited 1.58s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [FULL/C-concurrency] REJECTED first (uncommitted): delete waited 1.54s on the approvals lock -> has_history|approval_decided
+PASS: [FULL/C-concurrency] C5a REJECTED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] delete first: the REJECTED decision waited 1.54s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [FULL/C-concurrency] approval INSERT first (uncommitted): delete waited 1.56s, then closed it (pending_closed=1): no orphan PENDING
+PASS: [FULL/C-concurrency] KNOWN RESIDUAL (documented, P2): delete first -> the approval INSERT waited 1.56s on the lock, then succeeded AFTER the delete: one orphan PENDING approval (no FK/trigger without Guard v2)
+PASS: [FULL/C-concurrency] with Guard v2, delete first: the approval INSERT waited 1.56s and was refused (approval_campaign_not_found): no orphan
+PASS: [FULL/C-concurrency] with Guard v2, insert first (trigger holds FOR SHARE on the campaign): delete waited 1.56s, no deadlock, approval closed
+PASS: [FULL/C-concurrency] campaign row held 5s: busy after 3.05s (lock_timeout 3s)
+PASS: [FULL/C-concurrency] C7a busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] lock_timeout is transaction-local (a new session still has the server default)
+PASS: [FULL/C-concurrency] an approval write of ANOTHER tenant held 5s: busy after 3.05s (documented cost of the table lock), nothing deleted
+PASS: [FULL/C-concurrency] C7b busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [FULL/C-concurrency] two parallel deletes: exactly one deleted, the other not_found, one audit row
+PASS: [FULL/C-concurrency] parallel deletes in two tenants: both deleted (serialised on the approvals lock, no deadlock)
+PASS: [EARLY/G-grants] anon: EXECUTE refused (42501)
+PASS: [EARLY/G-grants] authenticated Owner (JWT): EXECUTE refused (42501)
+PASS: [EARLY/G-grants] authenticated Marketing passing an Owner id: EXECUTE refused (42501)
+PASS: [EARLY/G-grants] after the refused calls the campaign is intact
+PASS: [EARLY/G-grants] ACL is owner + service_role only (postgres=X/postgres,service_role=X/postgres)
+PASS: [EARLY/G-grants] SECURITY DEFINER with search_path = pg_catalog, public, pg_temp
+PASS: [EARLY/G-grants] service_role: deleted
+PASS: [EARLY/B-outcomes] DRAFT with a PENDING and a cancelled (EXPIRED, never decided) approval: deleted, pending_closed=1
+PASS: [EARLY/B-outcomes] campaign, its channel (cascade) and its empty recommendation are gone
+PASS: [EARLY/B-outcomes] PENDING approval closed to EXPIRED in the same transaction (rows kept, none deleted)
+PASS: [EARLY/B-outcomes] one campaign.deleted audit row: actor, manual_metrics_check=absent_verified, pending_closed, before_data
+PASS: [EARLY/B-outcomes] tenant B's campaign untouched
+PASS: [EARLY/B-outcomes] second call on the deleted campaign: not_found
+PASS: [EARLY/B-outcomes] tenant A Owner on tenant B's campaign id: not_found
+PASS: [EARLY/B-outcomes] unknown id: not_found
+PASS: [EARLY/B-outcomes] null tenant / null campaign: not_found
+PASS: [EARLY/B-outcomes] actor is Marketing of tenant A: forbidden
+PASS: [EARLY/B-outcomes] actor is Owner of ANOTHER tenant: forbidden
+PASS: [EARLY/B-outcomes] null actor: forbidden
+PASS: [EARLY/B-outcomes] unknown actor: forbidden
+PASS: [EARLY/B-outcomes] AWAITING_APPROVAL: not_draft
+PASS: [EARLY/B-outcomes] after forbidden/not_found/not_draft: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] launched channel: has_history|launched_channel
+PASS: [EARLY/H-history] launched channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] platform metrics on the master: has_history|metrics
+PASS: [EARLY/H-history] platform metrics on the master: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] platform metrics on the channel only: has_history|metrics
+PASS: [EARLY/H-history] platform metrics on the channel only: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] conversion: has_history|conversions
+PASS: [EARLY/H-history] conversion: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): has_history|conversions
+PASS: [EARLY/H-history] conversion of ANOTHER tenant referencing this campaign (fail closed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] attribution: has_history|attributions
+PASS: [EARLY/H-history] attribution: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] APPROVED approval: has_history|approval_decided
+PASS: [EARLY/H-history] APPROVED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] REJECTED approval: has_history|approval_decided
+PASS: [EARLY/H-history] REJECTED approval: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] REJECTED approval without decided_at (legacy row): has_history|approval_decided
+PASS: [EARLY/H-history] REJECTED approval without decided_at (legacy row): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] approved then EXPIRED (decided_at kept): has_history|approval_decided
+PASS: [EARLY/H-history] approved then EXPIRED (decided_at kept): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] autopilot approval on the channel: has_history|approval_channel
+PASS: [EARLY/H-history] autopilot approval on the channel: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] non-empty recommendation: has_history|recommendation
+PASS: [EARLY/H-history] non-empty recommendation: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] recommendation that is an object: has_history|recommendation
+PASS: [EARLY/H-history] recommendation that is an object: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/H-history] an approval forged by ANOTHER tenant on this campaign id and another campaign's history do not block (no cross-tenant DoS)
+PASS: [EARLY/S-schema] manual table installed (real migration, FKs present), no rows: deleted, audit says present
+PASS: [EARLY/S-schema] manual metric row: has_history|manual_metrics
+PASS: [EARLY/S-schema] manual metric row: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table installed then RENAMED: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table installed then RENAMED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table dropped, its functions left behind: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table dropped, its functions left behind: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table moved to another schema: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] manual table moved to another schema: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] only a leftover guard function of the manual migration: schema_unknown|manual_metrics_drift
+PASS: [EARLY/S-schema] only a leftover guard function of the manual migration: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] manual table installed but its FK to the campaign dropped: schema_unknown|manual_metrics_fk_missing
+PASS: [EARLY/S-schema] manual table installed but its FK to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger lists 20261018160000 but the table is absent: schema_unknown|manual_metrics_ledger_conflict
+PASS: [EARLY/S-schema] ledger lists 20261018160000 but the table is absent: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger with an unexpected shape (unreadable): schema_unknown|ledger_unreadable
+PASS: [EARLY/S-schema] ledger with an unexpected shape (unreadable): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] history table missing (attributions): schema_unknown|history_table_missing
+PASS: [EARLY/S-schema] history table missing (attributions): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] FK of platform metrics to the campaign dropped: schema_unknown|history_fk_missing
+PASS: [EARLY/S-schema] FK of platform metrics to the campaign dropped: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] column drift (conversions.channel_campaign_id renamed): schema_unknown|schema_error
+PASS: [EARLY/S-schema] column drift (conversions.channel_campaign_id renamed): nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/S-schema] ledger present WITHOUT 20261018160000 and no trace in the catalog: verified absent, deleted
+PASS: [EARLY/S-schema] ledger fixture mirrors PRECHECK 2B (20260915051359 listed, 20261018160000 not, last 20261103170000)
+PASS: [EARLY/S-schema] PRECHECK 2B state: verified not installed -> deleted (audit manual_metrics_check=absent_verified)
+PASS: [EARLY/S-schema] PRECHECK 2B ledger + one leftover policy of the manual migration: schema_unknown (catalog trace wins over the ledger)
+PASS: [EARLY/V-guard-v2] guard-stamped PENDING approval created by Marketing
+PASS: [EARLY/V-guard-v2] with Guard v2: deleted and the PENDING approval closed by the trusted service_role session
+PASS: [EARLY/V-guard-v2] with Guard v2: a new approval for the deleted campaign is refused (approval_campaign_not_found)
+PASS: [EARLY/C-concurrency] metric insert first (uncommitted): delete waited 1.56s then saw it -> has_history|metrics
+PASS: [EARLY/C-concurrency] C1a: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: metric insert waited 1.55s then failed on the FK (no orphan metric)
+PASS: [EARLY/C-concurrency] no metric row exists for the deleted campaign
+PASS: [EARLY/C-concurrency] conversion on the channel first: delete waited 1.55s -> has_history|conversions
+PASS: [EARLY/C-concurrency] delete first: conversion insert waited 1.54s then failed on the FK
+PASS: [EARLY/C-concurrency] manual metric first: delete waited 1.55s -> has_history|manual_metrics
+PASS: [EARLY/C-concurrency] delete first: manual metric insert waited 1.55s then failed (ERROR:  insert or update on table "prompter_manual_ad_metrics" violates foreign )
+PASS: [EARLY/C-concurrency] submit first: delete waited 1.55s on the tenant lock -> not_draft, campaign AWAITING_APPROVAL kept
+PASS: [EARLY/C-concurrency] delete first: submit waited 1.55s -> NOT_FOUND (no AWAITING_APPROVAL ghost)
+PASS: [EARLY/C-concurrency] APPROVED first (uncommitted): delete waited 1.56s on the approvals lock -> has_history|approval_decided
+PASS: [EARLY/C-concurrency] C5a APPROVED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: the APPROVED decision waited 1.55s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [EARLY/C-concurrency] REJECTED first (uncommitted): delete waited 1.54s on the approvals lock -> has_history|approval_decided
+PASS: [EARLY/C-concurrency] C5a REJECTED: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] delete first: the REJECTED decision waited 1.55s and matched 0 rows (approval stays EXPIRED, decision not recorded)
+PASS: [EARLY/C-concurrency] approval INSERT first (uncommitted): delete waited 1.55s, then closed it (pending_closed=1): no orphan PENDING
+PASS: [EARLY/C-concurrency] KNOWN RESIDUAL (documented, P2): delete first -> the approval INSERT waited 1.55s on the lock, then succeeded AFTER the delete: one orphan PENDING approval (no FK/trigger without Guard v2)
+PASS: [EARLY/C-concurrency] with Guard v2, delete first: the approval INSERT waited 1.55s and was refused (approval_campaign_not_found): no orphan
+PASS: [EARLY/C-concurrency] with Guard v2, insert first (trigger holds FOR SHARE on the campaign): delete waited 1.56s, no deadlock, approval closed
+PASS: [EARLY/C-concurrency] campaign row held 5s: busy after 3.04s (lock_timeout 3s)
+PASS: [EARLY/C-concurrency] C7a busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] lock_timeout is transaction-local (a new session still has the server default)
+PASS: [EARLY/C-concurrency] an approval write of ANOTHER tenant held 5s: busy after 3.04s (documented cost of the table lock), nothing deleted
+PASS: [EARLY/C-concurrency] C7b busy: nothing deleted, channel kept, no campaign.deleted audit
+PASS: [EARLY/C-concurrency] two parallel deletes: exactly one deleted, the other not_found, one audit row
+PASS: [EARLY/C-concurrency] parallel deletes in two tenants: both deleted (serialised on the approvals lock, no deadlock)
+PASS: [N-negative-controls] without the approvals table lock the approve-vs-delete race is LOST (got 'deleted||0': an APPROVED approval of a deleted campaign); the C5a check detects it
+PASS: [N-negative-controls] with the drift branch disabled a leftover of the manual migration is ignored and the draft is deleted; the S check detects it
+PASS: [N-negative-controls] with EXECUTE granted to authenticated the JWT caller gets through ('deleted'); the G check detects it
+PASS: [N-negative-controls] the PREVIOUS version (90065bb) on the production-like schema fails with 42P01 (manual table missing): generic error, no specific outcome
+PASS: [R-rollback] rollback is plain SQL
+PASS: [R-rollback] rollback runs twice (idempotent)
+PASS: [R-rollback] rollback drops only the function; data untouched
+PASS: [R-rollback] after rollback the call fails 42883 (the app maps it to rpc_missing, nothing deleted)
+PASS: [R-rollback] re-apply after rollback works
+---- summary per section (pass/fail) ----
+SECTION EARLY/B-outcomes: 15 passed, 0 failed
+SECTION EARLY/C-concurrency: 27 passed, 0 failed
+SECTION EARLY/G-grants: 7 passed, 0 failed
+SECTION EARLY/H-history: 27 passed, 0 failed
+SECTION EARLY/S-schema: 27 passed, 0 failed
+SECTION EARLY/V-guard-v2: 3 passed, 0 failed
+SECTION FULL/B-outcomes: 15 passed, 0 failed
+SECTION FULL/C-concurrency: 27 passed, 0 failed
+SECTION FULL/G-grants: 7 passed, 0 failed
+SECTION FULL/H-history: 27 passed, 0 failed
+SECTION FULL/S-schema: 27 passed, 0 failed
+SECTION FULL/V-guard-v2: 3 passed, 0 failed
+SECTION N-negative-controls: 4 passed, 0 failed
+SECTION R-rollback: 5 passed, 0 failed
+SECTION build: 4 passed, 0 failed
+TOTAL: 225 passed, 0 failed
+ALL ATOMIC DELETE DRAFT CHECKS PASSED
+
