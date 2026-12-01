@@ -4,6 +4,8 @@ Setiap langkah tulis butuh frasa persetujuan Founder sendiri. Satu langkah, satu
 SQL Editor: https://supabase.com/dashboard/project/wjjyqovhmwenbcvbnkgx/sql/new (pastikan nama project umkmpro-ai).
 URUTAN = 1: L1 -> POSTCHECK -> Opsi A (4a-4d) -> migrasi guard atomik -> merge #212 -> deploy terkontrol. Satu langkah gagal = STOP, tidak lanjut ke langkah berikutnya.
 
+> REVISI 1 Des malam: langkah 1-3R (L1) DIGANTI jalur L1-B (policy lewat SQL + flag bucket lewat Dashboard, rollback dua bagian). Lihat docs/eksekusi/CHECKPOINT_2026-12-01.md. Baris 1-3R di bawah tetap sebagai jalur cadangan.
+
 ## Baseline (PRECHECK 1 Desember, dipin)
 | Kunci | Nilai |
 |---|---|

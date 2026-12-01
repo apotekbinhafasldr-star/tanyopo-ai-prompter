@@ -1,0 +1,17 @@
+SANDBOX L1-B: PostgreSQL 17.12 (Ubuntu 17.12-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+setup: stub + blok Phase 1 asli OK
+1 gladi:
+GLADI-L1B-SELESAI-DIBATALKAN|lama=1; baru=0; publik_cadangan=3
+2 apply:
+lama=0; baru=4; publik_cadangan=3
+3 apply kedua:
+lama=0; baru=4; publik_cadangan=3
+4 simulasi Dashboard public=false:
+lama=0; baru=4; publik_cadangan=0
+5 rollback policy saja:
+lama=1; baru=0; publik_cadangan=0
+6 simulasi Dashboard rollback public=true:
+lama=1; baru=0; publik_cadangan=3
+7 gladi dengan 1 objek di bucket cadangan:
+ERROR:  L1 BERHENTI: 1 objek
+lama=1; baru=0; publik_cadangan=3

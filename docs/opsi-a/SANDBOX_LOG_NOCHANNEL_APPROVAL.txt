@@ -1,0 +1,28 @@
+SANDBOX: PostgreSQL 17.12 (Ubuntu 17.12-1.pgdg24.04+1) on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit
+NOTICE:  database "oa_nochan" does not exist, skipping
+PASS: Opsi A diterapkan, tanpa Guard v2 (trigger approvals = 0)
+PASS: INSERT approval PENDING (Marketing) = 1
+PASS: reservasi slot gagal
+PASS: penghapusan balik lewat sesi = 0 baris (yatim tertinggal)
+PASS: campaign tanpa channel tetap DRAFT, channel rows = 0
+PASS: preflight channel (replika): tidak ada channel hilang/status buruk -> lolos
+PASS: A1 Owner: update approval PENDING->APPROVED = 1 baris (RLS mengizinkan Owner)
+PASS: A2 transisi master APPROVE (eq status AWAITING_APPROVAL) = 0 baris -> conflict
+PASS: A3 campaign tetap DRAFT (gerbang launch status SCHEDULED tertutup)
+PASS: A4 approval APPROVED basi tidak bisa diputuskan ulang (eq status PENDING) = 0
+PASS: A5 Marketing tidak bisa memutuskan (RLS update hanya Owner) / tidak ada PENDING
+PASS: B1 pengajuan ulang: INSERT PENDING baru = 1
+PASS: B2 reservasi slot berhasil -> AWAITING_APPROVAL
+PASS: B3 gerbang META: approval terbaru = PENDING (launch DITOLAK walau ada APPROVED basi)
+PASS: C1 dua PENDING untuk campaign yang sama (tanpa unique index)
+PASS: C2 Owner menyetujui PENDING LAMA (yatim) = 1
+PASS: C3 transisi master AWAITING_APPROVAL->SCHEDULED BERHASIL (1 baris) atas dasar approval lama
+PASS: C4 gerbang META: approval terbaru tetap PENDING -> launch META DITOLAK
+PASS: C5 PENDING baru tidak bisa lagi menjalankan transisi (campaign bukan AWAITING_APPROVAL) = 0
+M1|PENDING yatim: campaign hilang atau bukan AWAITING_APPROVAL|1|0ec05dfa-e57b-453e-8ca3-c4f8cfbb844a|TINJAU
+M2|Lebih dari satu PENDING untuk campaign yang sama|0|-|OK
+M3|APPROVED basi pada campaign DRAFT|0|-|OK
+M4|Campaign SCHEDULED tetapi approval TERBARU bukan APPROVED (balapan approval lama)|1|c0000000-0000-4000-8000-0000000000c0|TINJAU
+PASS: MON M4 mendeteksi campaign SCHEDULED dengan approval terbaru PENDING
+PASS: MON M1 mendeteksi PENDING yatim (campaign bukan AWAITING_APPROVAL)
+TOTAL: 21 uji, semua PASS
