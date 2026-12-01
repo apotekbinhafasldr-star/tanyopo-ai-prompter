@@ -104,6 +104,7 @@ vi.mock("@/lib/supabase/server", () => ({
 import { deleteCampaignAction } from "@/features/campaigns/actions";
 import { getDraftCampaignDeleter } from "@/lib/campaigns/delete-draft-server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE } from "@/lib/campaigns/campaign-roles";
 
 const M = "m1";
 const root = path.resolve(__dirname, "../../..");
@@ -267,6 +268,10 @@ describe("what must never be deleted (early UX refusal, before the admin client 
     ["attributions", { extra: { prompter_attributions: [{ id: "x", tenant_id: "t1", master_campaign_id: M }] } }, "attributions"],
     ["an APPROVED approval", { approvals: [APPR("a1", "APPROVED")] }, "approval_decided"],
     ["an approval that was approved and later expired", { approvals: [APPR("a1", "EXPIRED", { decided_at: "2026-10-02T00:00:00Z" })] }, "approval_decided"],
+    ["a REJECTED approval (a decision is history too)", { approvals: [APPR("a1", "REJECTED", { decided_at: "2026-10-02T00:00:00Z" })] }, "approval_decided"],
+    ["a REJECTED legacy approval without decided_at", { approvals: [APPR("a1", "REJECTED")] }, "approval_decided"],
+    ["an approval on one of its channels (autopilot)", { approvals: [{ id: "a9", tenant_id: "t1", approval_type: "AUTOPILOT_ACTION", resource_type: "prompter_channel_campaigns", resource_id: "c1", status: "PENDING" }] }, "approval_channel"],
+    ["a non-empty optimization recommendation", { extra: { prompter_optimization_recommendations: [{ id: "r1", tenant_id: "t1", master_campaign_id: M, recommendations: [{ action: "x" }] }] } }, "recommendation"],
   ];
   it.each(HISTORY_CASES)("%s: refused as business/financial history, nothing written, no admin client", async (_n, over) => {
     make(seed(over));
@@ -282,7 +287,7 @@ describe("what must never be deleted (early UX refusal, before the admin client 
     // history appears after the pre-check and before the function runs
     fnRpc.beforeCall = () => {
       const o = seed(over);
-      for (const t of ["prompter_channel_campaigns", "prompter_approvals", "prompter_marketing_metrics", "prompter_manual_ad_metrics", "prompter_conversions", "prompter_attributions"]) {
+      for (const t of ["prompter_channel_campaigns", "prompter_approvals", "prompter_marketing_metrics", "prompter_manual_ad_metrics", "prompter_conversions", "prompter_attributions", "prompter_optimization_recommendations"]) {
         db.tables[t] = o[t].map((r) => ({ ...r }));
       }
     };
@@ -294,14 +299,52 @@ describe("what must never be deleted (early UX refusal, before the admin client 
     expect(fnRpc.deletedCount()).toBe(0);
   });
 
-  it("another campaign's or another tenant's history does not block this delete", async () => {
-    make(seed({ extra: { prompter_conversions: [{ id: "x", tenant_id: "t2", master_campaign_id: M }, { id: "y", tenant_id: "t1", master_campaign_id: "m-other" }] } }));
+  it.each([
+    ["a REJECTED approval", { approvals: [APPR("a1", "REJECTED", { decided_at: "2026-10-02T00:00:00Z" })] }, /disetujui atau ditolak/],
+    ["a non-empty recommendation", { extra: { prompter_optimization_recommendations: [{ id: "r1", tenant_id: "t1", master_campaign_id: M, recommendations: [{ action: "x" }] }] } }, /rekomendasi optimasi AI/],
+    ["a launched channel", { channels: [{ id: "c1", tenant_id: "t1", master_campaign_id: M, channel: "FACEBOOK", status: "DRAFT", external_campaign_id: "ext-1" }] }, /pernah diluncurkan/],
+  ] as [string, Parameters<typeof seed>[0], RegExp][])("%s: the message names the specific reason and says nothing was deleted (pre-check and function agree)", async (_n, over, re) => {
+    make(seed(over));
+    const early = await deleteCampaignAction(M);
+    expect(early.error).toMatch(re);
+    expect(early.error).toMatch(/Tidak ada yang dihapus/);
+    make(seed());
+    fnRpc.beforeCall = () => {
+      const o = seed(over);
+      for (const t of ["prompter_channel_campaigns", "prompter_approvals", "prompter_optimization_recommendations"]) db.tables[t] = o[t].map((r) => ({ ...r }));
+    };
+    const late = await deleteCampaignAction(M);
+    expect(late.error).toBe(early.error);
+    expect(masters()).toContain(M);
+  });
+
+  it("an empty recommendation row and a submission cancelled before any decision are NOT history: the draft is deleted", async () => {
+    make(seed({
+      approvals: [APPR("a1", "EXPIRED")],
+      extra: { prompter_optimization_recommendations: [{ id: "r1", tenant_id: "t1", master_campaign_id: M, recommendations: [] }] },
+    }));
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(masters()).not.toContain(M);
+    expect(db.tables.prompter_optimization_recommendations).toHaveLength(0);
+  });
+
+  it("another campaign's history does not block this delete", async () => {
+    make(seed({ extra: { prompter_conversions: [{ id: "y", tenant_id: "t1", master_campaign_id: "m-other" }] } }));
     expect((await deleteCampaignAction(M)).error).toBeNull();
     expect(masters()).not.toContain(M);
   });
 
+  it("a row of ANOTHER tenant that references this campaign is invisible to the pre-check but refused by the function (the delete would cascade into another tenant's data): fail closed", async () => {
+    make(seed({ extra: { prompter_conversions: [{ id: "x", tenant_id: "t2", master_campaign_id: M }] } }));
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toMatch(/riwayat bisnis/);
+    expect(fnRpc.calls).toHaveLength(1);
+    expect(masters()).toContain(M);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "has_history:conversions" });
+  });
+
   it("an unreadable history/finance pre-check refuses the delete (fail closed), for every table", async () => {
-    for (const table of ["prompter_conversions", "prompter_attributions", "prompter_marketing_metrics", "prompter_manual_ad_metrics", "prompter_channel_campaigns", "prompter_approvals"]) {
+    for (const table of ["prompter_conversions", "prompter_attributions", "prompter_marketing_metrics", "prompter_manual_ad_metrics", "prompter_channel_campaigns", "prompter_approvals", "prompter_optimization_recommendations"]) {
       make(seed(), { failWhen: (c) => (c.table === table && c.op === "select" ? "boom" : null) });
       const r = await deleteCampaignAction(M);
       expect(r.error, table).toMatch(/tidak dapat diperiksa/);
@@ -372,6 +415,50 @@ describe("the function re-checks the actor against the database (defence in dept
     make(seed({ extra: { user_profiles: [{ id: "u1", tenant_id: "t2", role: "owner" }] } }));
     expect((await deleteCampaignAction(M)).error).toBe("Hanya Owner yang dapat menghapus draft campaign.");
     expect(masters()).toContain(M);
+  });
+});
+
+describe("B1: schema the function cannot vouch for (fail closed, honest, audited)", () => {
+  it.each(["manual_metrics_drift", "manual_metrics_ledger_conflict", "manual_metrics_fk_missing", "history_table_missing", "history_fk_missing", "ledger_unreadable", "schema_error"])(
+    "schema_unknown/%s: nothing deleted, one honest message without internal names, detail only in the audit",
+    async (detail) => {
+      make(seed({ approvals: [APPR("a1", "PENDING")] }));
+      fnRpc.schemaUnknown = detail;
+      const r = await deleteCampaignAction(M);
+      expect(r.error).toBe(CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE);
+      expect(r.error).not.toMatch(/manual_|ledger|_fk|schema_|drift|prompter_/);
+      expect(masters()).toContain(M);
+      expect(db.tables.prompter_approvals[0].status).toBe("PENDING");
+      expect(audits()).toEqual(["campaign.delete_requested", "campaign.delete_failed"]);
+      expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: `schema_unknown:${detail}` });
+      expect(fnRpc.deletedCount()).toBe(0);
+    },
+  );
+
+  const missingManual = (c: { table: string; op: string }) =>
+    c.table === "prompter_manual_ad_metrics" && c.op === "select" ? 'relation "public.prompter_manual_ad_metrics" does not exist' : null;
+
+  it("manual-metrics table missing (production today): the pre-check does NOT refuse on its own; the function decides and, when it proves the migration is not installed, the draft is deleted", async () => {
+    make(seed(), { failWhen: missingManual });
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(fnRpc.calls).toHaveLength(1);
+    expect(masters()).not.toContain(M);
+    expect(db.tables.prompter_audit_logs[0].context).toMatchObject({ manual_precheck: "unavailable" });
+  });
+
+  it("manual-metrics table missing AND the function cannot prove why (drift): refused, schema_unknown audited, nothing deleted", async () => {
+    make(seed(), { failWhen: missingManual });
+    fnRpc.schemaUnknown = "manual_metrics_drift";
+    const r = await deleteCampaignAction(M);
+    expect(r.error).toBe(CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE);
+    expect(masters()).toContain(M);
+    expect(db.tables.prompter_audit_logs[1].context).toEqual({ reason: "schema_unknown:manual_metrics_drift" });
+  });
+
+  it("a manual-metrics read that fails for another reason is still 'unreadable' (refused before the function)", async () => {
+    make(seed(), { failWhen: (c) => (c.table === "prompter_manual_ad_metrics" && c.op === "select" ? "boom" : null) });
+    expect((await deleteCampaignAction(M)).error).toMatch(/tidak dapat diperiksa/);
+    expect(fnRpc.calls).toEqual([]);
   });
 });
 
@@ -474,8 +561,19 @@ describe("RPC contract: how the deleter reads the function's answer", () => {
     expect(await answer([{ outcome, detail: null, pending_closed: 0 }])).toEqual(expected);
   });
 
-  it.each(["launched_channel", "metrics", "manual_metrics", "conversions", "attributions", "approval_decided", "recommendation"])("has_history detail %s is carried through", async (detail) => {
+  it.each(["launched_channel", "metrics", "manual_metrics", "conversions", "attributions", "approval_decided", "approval_channel", "recommendation"])("has_history detail %s is carried through", async (detail) => {
     expect(await answer([{ outcome: "has_history", detail, pending_closed: 0 }])).toEqual({ kind: "has_history", detail });
+  });
+
+  it.each(["history_table_missing", "history_fk_missing", "manual_metrics_fk_missing", "manual_metrics_drift", "manual_metrics_ledger_conflict", "ledger_unreadable", "schema_error"])(
+    "schema_unknown detail %s is carried through (never a success)",
+    async (detail) => {
+      expect(await answer([{ outcome: "schema_unknown", detail, pending_closed: 0 }])).toEqual({ kind: "schema_unknown", detail });
+    },
+  );
+
+  it("an unknown schema_unknown detail keeps the kind without a detail", async () => {
+    expect(await answer([{ outcome: "schema_unknown", detail: "x", pending_closed: 0 }])).toEqual({ kind: "schema_unknown", detail: null });
   });
 
   it("an unknown has_history detail is reported without a detail, still never a success", async () => {
@@ -572,7 +670,8 @@ describe("static properties (CODE)", () => {
     expect(c).toContain('DELETE_DRAFT_RPC = "fn_delete_draft_campaign_atomic"');
     expect(c).toContain("p_tenant_id: tenantId, p_campaign_id: campaignId, p_actor_user_id: actorUserId");
     expect(c).not.toMatch(/\.(delete|update|insert|upsert)\(/);
-    expect(c).not.toMatch(/fetch\(|connector|graph\.facebook|finance|ledger|invoice|payment|billing|subscription/i);
+    // "ledger" may only appear as the two schema_unknown reason codes (the read-only migration ledger inside the SQL function)
+    expect(c.replace(/manual_metrics_ledger_conflict|ledger_unreadable/g, "")).not.toMatch(/fetch\(|connector|graph\.facebook|finance|ledger|invoice|payment|billing|subscription/i);
     expect(c).not.toMatch(/createClient|supabase\/server/);
   });
 

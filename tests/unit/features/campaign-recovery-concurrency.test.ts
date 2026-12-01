@@ -937,10 +937,16 @@ describe("server-side role and lifecycle guard on submit, media, schedule and de
     expect(writes()).toEqual([]);
   });
 
-  it("history of ANOTHER tenant's campaign id or another campaign does not block this delete", async () => {
-    make(seedWith({ extra: { prompter_conversions: [{ id: "x", tenant_id: "t2", master_campaign_id: M }, { id: "y", tenant_id: "t1", master_campaign_id: "other" }] } }));
+  it("history of another campaign does not block this delete", async () => {
+    make(seedWith({ extra: { prompter_conversions: [{ id: "y", tenant_id: "t1", master_campaign_id: "other" }] } }));
     expect((await deleteCampaignAction(M)).error).toBeNull();
     expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+  });
+
+  it("a row of ANOTHER tenant that references this campaign id is refused by the database function (fail closed: the cascade would touch another tenant's data)", async () => {
+    make(seedWith({ extra: { prompter_conversions: [{ id: "x", tenant_id: "t2", master_campaign_id: M }] } }));
+    expect((await deleteCampaignAction(M)).error).toMatch(HISTORY);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
   });
 
   it("an unreadable history check refuses the delete (fail closed), for every table", async () => {
@@ -954,15 +960,21 @@ describe("server-side role and lifecycle guard on submit, media, schedule and de
     }
   });
 
-  it("manual metrics table missing in this database (production fact): refused with an honest message, nothing written", async () => {
+  it("manual metrics table missing in this database (production fact): the early check defers to the database function, which decides (B1)", async () => {
+    const missing = { failWhen: (c: { table: string }) => (c.table === "prompter_manual_ad_metrics" ? 'relation "public.prompter_manual_ad_metrics" does not exist' : null) };
+    // the function proves the manual-metrics migration is not installed -> deleted
     make(seedWith());
-    db = createFakeDb(db.tables, {
-      failWhen: (c) => (c.table === "prompter_manual_ad_metrics" ? 'relation "public.prompter_manual_ad_metrics" does not exist' : null),
-    });
+    db = createFakeDb(db.tables, missing);
+    expect((await deleteCampaignAction(M)).error).toBeNull();
+    expect(db.tables.prompter_master_campaigns).toHaveLength(0);
+    // the function cannot prove it (drift) -> schema_unknown: honest message, nothing deleted
+    make(seedWith());
+    db = createFakeDb(db.tables, missing);
+    deleteRpc.schemaUnknown = "manual_metrics_drift";
     const r = await deleteCampaignAction(M);
-    expect(r.error).toMatch(/Pemeriksaan metrik manual belum tersedia/);
+    deleteRpc.schemaUnknown = null;
+    expect(r.error).toMatch(/Hapus Draft dinonaktifkan sementara/);
     expect(db.tables.prompter_master_campaigns).toHaveLength(1);
-    expect(db.log.filter((l) => l.op !== "select")).toEqual([]);
   });
 
   it("audit intent is written BEFORE the delete and a failing audit refuses the delete (the RPC is never even called)", async () => {
@@ -1078,11 +1090,18 @@ describe("server-side role and lifecycle guard on submit, media, schedule and de
     expect(db.tables.prompter_audit_logs.map((a) => a.action)).toContain("campaign.deleted");
   });
 
-  it("delete keeps approvals and audit rows: a PENDING one is closed IN THE SAME TRANSACTION, REJECTED and never-decided EXPIRED are untouched", async () => {
-    make(seedWith({ approvals: [APPR("a1", "PENDING"), APPR("a2", "REJECTED", { decided_at: "2026-10-02T00:00:00Z" }), APPR("a3", "EXPIRED")] }));
+  it("a REJECTED approval is decision history: the delete is refused and every approval is left as it was", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING"), APPR("a2", "REJECTED", { decided_at: "2026-10-02T00:00:00Z" })] }));
+    expect((await deleteCampaignAction(M)).error).toMatch(/disetujui atau ditolak/);
+    expect(db.tables.prompter_approvals.map((a) => [a.id, a.status])).toEqual([["a1", "PENDING"], ["a2", "REJECTED"]]);
+    expect(db.tables.prompter_master_campaigns).toHaveLength(1);
+  });
+
+  it("delete keeps approvals and audit rows: a PENDING one is closed IN THE SAME TRANSACTION, a never-decided EXPIRED one is untouched", async () => {
+    make(seedWith({ approvals: [APPR("a1", "PENDING"), APPR("a3", "EXPIRED")] }));
     db.tables.prompter_audit_logs.push({ id: "old", tenant_id: "t1", action: "campaign.submitted_for_approval", resource_id: M });
     expect((await deleteCampaignAction(M)).error).toBeNull();
-    expect(db.tables.prompter_approvals.map((a) => [a.id, a.status])).toEqual([["a1", "EXPIRED"], ["a2", "REJECTED"], ["a3", "EXPIRED"]]);
+    expect(db.tables.prompter_approvals.map((a) => [a.id, a.status])).toEqual([["a1", "EXPIRED"], ["a3", "EXPIRED"]]);
     expect(db.tables.prompter_audit_logs.map((a) => a.action)).toEqual(["campaign.submitted_for_approval", "campaign.delete_requested", "campaign.deleted"]);
     // the action itself no longer updates approvals or writes the success audit: the function did both
     expect(db.log.filter((l) => l.op !== "select").map((l) => `${l.table}:${l.op}`)).toEqual(["prompter_audit_logs:insert"]);

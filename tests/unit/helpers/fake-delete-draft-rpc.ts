@@ -28,6 +28,11 @@ export interface DeleteDraftRpcModel {
   auditFails: boolean;
   /** Replaces the answer entirely (contract-shape tests); nothing changes in the tables. */
   rawAnswer: { data: unknown; error: RpcResult["error"] } | null;
+  /**
+   * The function's schema verdict (B1). null = schema known; any string = the function answers schema_unknown with that
+   * detail and changes nothing (e.g. "manual_metrics_drift", "history_fk_missing").
+   */
+  schemaUnknown: string | null;
   /** Number of calls whose outcome was 'deleted'. */
   deletedCount: () => number;
   reset: () => void;
@@ -41,6 +46,7 @@ export function createDeleteDraftRpcModel(getDb: () => FakeDb): DeleteDraftRpcMo
     failWith: null,
     auditFails: false,
     rawAnswer: null,
+    schemaUnknown: null,
     deletedCount: () => deleted,
     reset: () => {
       model.calls.length = 0;
@@ -48,6 +54,7 @@ export function createDeleteDraftRpcModel(getDb: () => FakeDb): DeleteDraftRpcMo
       model.failWith = null;
       model.auditFails = false;
       model.rawAnswer = null;
+      model.schemaUnknown = null;
       deleted = 0;
     },
     rpc: async (fn, args) => {
@@ -70,15 +77,23 @@ export function createDeleteDraftRpcModel(getDb: () => FakeDb): DeleteDraftRpcMo
       const master = T("prompter_master_campaigns").find((r) => r.id === id && r.tenant_id === tenantId);
       if (!master) return answer("not_found");
       if (master.status !== "DRAFT") return answer("not_draft");
-      const mine = (t: string) => T(t).filter((r) => r.tenant_id === tenantId && r.master_campaign_id === id);
-      if (mine("prompter_channel_campaigns").some((r) => r.external_campaign_id != null)) return answer("has_history", "launched_channel");
-      if (mine("prompter_marketing_metrics").length) return answer("has_history", "metrics");
-      if (mine("prompter_manual_ad_metrics").length) return answer("has_history", "manual_metrics");
-      if (mine("prompter_conversions").length) return answer("has_history", "conversions");
-      if (mine("prompter_attributions").length) return answer("has_history", "attributions");
-      if (mine("prompter_optimization_recommendations").length) return answer("has_history", "recommendation");
+      // Same order as the SQL: schema verdict (after the locks), then history. Metrics/conversions/attributions match the master OR
+      // one of its channels and are NOT tenant-filtered (the cascade/SET NULL would touch them anyway); approvals are tenant-scoped.
+      if (model.schemaUnknown) return answer("schema_unknown", model.schemaUnknown);
+      const channelIds = T("prompter_channel_campaigns").filter((r) => r.master_campaign_id === id).map((r) => r.id);
+      const linked = (t: string) => T(t).filter((r) => r.master_campaign_id === id || (r.channel_campaign_id != null && channelIds.includes(r.channel_campaign_id)));
+      if (T("prompter_channel_campaigns").some((r) => r.master_campaign_id === id && r.external_campaign_id != null)) return answer("has_history", "launched_channel");
+      if (linked("prompter_marketing_metrics").length) return answer("has_history", "metrics");
+      if (linked("prompter_manual_ad_metrics").length) return answer("has_history", "manual_metrics");
+      if (linked("prompter_conversions").length) return answer("has_history", "conversions");
+      if (linked("prompter_attributions").length) return answer("has_history", "attributions");
       const approvals = T("prompter_approvals").filter((a) => a.tenant_id === tenantId && a.resource_type === "prompter_master_campaigns" && a.resource_id === id);
-      if (approvals.some((a) => a.status === "APPROVED" || (a.status === "EXPIRED" && a.decided_at))) return answer("has_history", "approval_decided");
+      if (approvals.some((a) => a.status === "APPROVED" || a.status === "REJECTED" || a.decided_at != null || a.decided_by != null)) return answer("has_history", "approval_decided");
+      if (T("prompter_approvals").some((a) => a.tenant_id === tenantId && a.resource_type === "prompter_channel_campaigns" && channelIds.includes(a.resource_id))) {
+        return answer("has_history", "approval_channel");
+      }
+      const recs = T("prompter_optimization_recommendations").filter((r) => r.master_campaign_id === id);
+      if (recs.some((r) => !(Array.isArray(r.recommendations) && r.recommendations.length === 0))) return answer("has_history", "recommendation");
       // Same transaction: the audit row is part of the commit. If it cannot be written, NOTHING changes.
       if (model.auditFails) return { data: null, error: { code: "XX000", message: "audit insert failed inside fn_delete_draft_campaign_atomic; transaction rolled back" } };
       const pending = approvals.filter((a) => a.status === "PENDING");
@@ -88,6 +103,7 @@ export function createDeleteDraftRpcModel(getDb: () => FakeDb): DeleteDraftRpcMo
         for (let i = rows.length - 1; i >= 0; i--) if (rows[i].tenant_id === tenantId && rows[i].master_campaign_id === id) rows.splice(i, 1);
       };
       keep("prompter_channel_campaigns"); // FK ON DELETE CASCADE
+      keep("prompter_optimization_recommendations"); // the empty row, deleted explicitly by the function
       const masters = T("prompter_master_campaigns");
       masters.splice(masters.indexOf(master), 1);
       T("prompter_audit_logs").push({

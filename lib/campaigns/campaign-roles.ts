@@ -45,3 +45,33 @@ export function isDbPermissionDenied(error: { code?: string | null; message?: st
   if (!error) return false;
   return error.code === "42501" || /permission denied/i.test(error.message ?? "");
 }
+
+/**
+ * Honest, specific answers for a draft that may not be deleted because it has business history. The same reason codes are
+ * returned by the database function fn_delete_draft_campaign_atomic (authoritative) and by the early, non-authoritative check
+ * in deleteCampaignAction. Every message keeps the words "riwayat bisnis" and says that nothing was deleted.
+ */
+export const CAMPAIGN_DELETE_HISTORY_REASONS: Record<string, string> = {
+  launched_channel: "salah satu channel-nya pernah diluncurkan ke platform iklan",
+  metrics: "sudah ada data performa atau pengeluaran iklan dari platform",
+  manual_metrics: "sudah ada metrik iklan yang dicatat manual (pengeluaran atau performa)",
+  conversions: "sudah ada data konversi (penjualan atau prospek)",
+  attributions: "sudah ada data atribusi konversi",
+  approval_decided: "campaign ini pernah diajukan dan Owner sudah memutuskan persetujuannya (disetujui atau ditolak); keputusan itu harus tetap tercatat",
+  approval_channel: "ada permintaan persetujuan untuk channel campaign ini (misalnya aksi autopilot); riwayat itu harus tetap tercatat",
+  recommendation: "sudah ada rekomendasi optimasi AI yang tersimpan untuk campaign ini",
+};
+
+export function campaignDeleteHistoryMessage(detail: string | null | undefined): string {
+  const reason = typeof detail === "string" ? CAMPAIGN_DELETE_HISTORY_REASONS[detail] : undefined;
+  return reason
+    ? `Campaign ini memiliki riwayat bisnis, sehingga tidak bisa dihapus: ${reason}. Tidak ada yang dihapus.`
+    : "Campaign ini memiliki riwayat bisnis (konversi, atribusi, data performa/pengeluaran, keputusan persetujuan, rekomendasi, atau channel yang pernah diluncurkan), sehingga tidak bisa dihapus. Tidak ada yang dihapus.";
+}
+
+/**
+ * The database function could not prove its history checks are complete (unexpected schema state, e.g. a history table or
+ * foreign key missing, or the manual-metrics migration half-present). Fail closed; internal detail goes to the audit only.
+ */
+export const CAMPAIGN_DELETE_SCHEMA_UNKNOWN_MESSAGE =
+  "Hapus Draft dinonaktifkan sementara: struktur database untuk memeriksa riwayat campaign tidak dapat dipastikan aman. Tidak ada yang dihapus dan data tetap aman. Hubungi admin LINOE.";
